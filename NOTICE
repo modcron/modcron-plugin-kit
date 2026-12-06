@@ -1,0 +1,7 @@
+Modcron plugin kit
+Copyright 2026 Luumo Factory Limited
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party software: none is bundled. The Modcron Node API and Jackson are provided by the Modcron server (or by the
+plugin that shades this library) and are not part of this jar.
