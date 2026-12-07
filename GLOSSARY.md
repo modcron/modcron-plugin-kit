@@ -9,6 +9,9 @@ own `HttpResponse`).
 **Answer cap** — The most bytes of an answer a client reads: 10 MB by default, 50 MB for an answer asked for as an
 attachment (the attachment cap). A larger answer is an error in words, never an out-of-memory. _Avoid_: limit, max size.
 
+**Busy** — The server is short of room for a poll: no working memory, the flow backed up, or the context full. The
+trigger raises its alarm, keeps its saved place and tries again next time, counting nothing towards failing.
+
 **Base address** — The address of a service's API, such as `https://api.example.com/v1`. Every call stays under it:
 same scheme, host and port, a path under its path, no `..` or encoded slash, no user info. _Avoid_: base URL, endpoint.
 
@@ -20,11 +23,28 @@ tells its caller with 503 and `Retry-After` (or WebSocket 1013), code `flow-busy
 **House rules** — The rules every Modcron plugin keeps for HTTP calls: no resend once sent, throttling, answer caps,
 paths under the base address, secrets blanked, waits a stop ends.
 
+**Item** — One thing a poll found that becomes one message, with a key that tells it from the others at its place.
+A large body goes with it as an attachment made from the answer's working memory, without a copy.
+
 **No resend once sent** — A call that is not safe to repeat (POST, PATCH) is never sent again once it may have reached
 the service. It is sent again only when it provably never arrived, or the service said it did nothing (429). Its error
 says it may or may not have been carried out. _Avoid_: idempotent retry (in prose).
 
+**Outage** — The service cannot be reached, is throttling, or answers 5xx. A trigger raises its alarm and keeps trying
+with a growing wait (at most 15 min); it never fails for an outage. _Avoid_: downtime, error (for this kind).
+
+**Page** — What one look at a service found: the items, in order, and the place after them.
+
+**Poll** — One look at a service for what is new, from the saved place; it may read several pages.
+
+**Refused sign-in** — The service answered 401 or 403, or the server says the service needs signing in. The alarm goes
+up at once; the trigger fails after 5 polls in a row, since it needs a person. _Avoid_: auth error, unauthorised.
+
 **Safe to repeat** — Sending it twice has the effect of sending it once: GET, HEAD, PUT, DELETE and OPTIONS.
+
+**Saved place** — Where a polling trigger is in a service's stream (a cursor, a token, an offset), kept in node
+context under `kit.place`. Written only after every item of its page was sent. _Avoid_: cursor, checkpoint, offset (as
+the general word).
 
 **Shared client** — The one JDK HTTP client per trust (checking the server's certificate, or not) that every client
 a plugin makes with `KitHttp.of` uses. Each holds it until closed; the last to close shuts it down.
@@ -32,6 +52,8 @@ a plugin makes with `KitHttp.of` uses. Each holds it until closed; the last to c
 **Simulated** — A node run on one message to show what it would do, with nothing delivered onward (Modcron's
 simulate, the UI's preview; `host.simulating()`). A simulated node's client tries each call once, never waits, and says
 in words what a real run would do; it never does more than a real run. _Avoid_: test run, dry run.
+
+**Stuck** — A poll fails with the same error at the same saved place. The trigger fails after 5 in a row.
 
 **Throttled** — The service answered 429: slow down. It did nothing, so any call is tried again after the time it asks
 for (Retry-After), at most 60 s a wait and 5 tries.

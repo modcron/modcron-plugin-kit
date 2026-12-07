@@ -69,6 +69,7 @@ final class StandIn implements AutoCloseable {
   private final List<Asked> asked = new ArrayList<>();
   private final CountDownLatch released = new CountDownLatch(1);
   private Reply otherwise = Reply.of(200, "{}");
+  private java.util.function.Function<Asked, Reply> handler;
 
   StandIn() throws IOException {
     server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 50);
@@ -98,6 +99,12 @@ final class StandIn implements AutoCloseable {
     return this;
   }
 
+  /** Answers every request with this, once the scripted ones are used up. */
+  synchronized StandIn handler(java.util.function.Function<Asked, Reply> h) {
+    handler = h;
+    return this;
+  }
+
   synchronized List<Asked> asked() {
     return List.copyOf(asked);
   }
@@ -105,14 +112,15 @@ final class StandIn implements AutoCloseable {
   private void serve(HttpExchange x) throws IOException {
     Reply r;
     synchronized (this) {
-      asked.add(
+      Asked a =
           new Asked(
               x.getRequestMethod(),
               x.getRequestURI().getRawPath(),
               x.getRequestURI().getRawQuery(),
               Map.copyOf(x.getRequestHeaders()),
-              new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
-      r = replies.isEmpty() ? otherwise : replies.poll();
+              new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+      asked.add(a);
+      r = !replies.isEmpty() ? replies.poll() : handler != null ? handler.apply(a) : otherwise;
     }
     if (r.hang()) {
       try {
