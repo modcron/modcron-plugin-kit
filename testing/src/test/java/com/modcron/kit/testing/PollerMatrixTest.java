@@ -16,12 +16,18 @@ import org.junit.jupiter.api.Test;
 class PollerMatrixTest {
 
   static PollerMatrix matrix(Class<? extends Example.In> type) {
+    return matrix(type, 60);
+  }
+
+  static PollerMatrix matrix(Class<? extends Example.In> type, int pollSeconds) {
     Example.Feed[] feed = new Example.Feed[1];
     return PollerMatrix.of(type)
+        .interval(java.time.Duration.ofSeconds(pollSeconds))
         .harness(
             fake ->
                 NodeHarness.of(type)
-                    .config(Map.of("base", fake.base(), "pollSeconds", 60, "account", "acc"))
+                    .config(
+                        Map.of("base", fake.base(), "pollSeconds", pollSeconds, "account", "acc"))
                     .service("acc", new Example.Account("client"))
                     .accessToken("acc", "tok"))
         .script(
@@ -39,6 +45,14 @@ class PollerMatrixTest {
     List<PollerMatrix.Row> rows = matrix(Example.TestIn.class).run();
     Files.writeString(Path.of("target", "poller-matrix-example.txt"), PollerMatrix.table(rows));
     assertThat(rows).hasSize(14);
+  }
+
+  @Test
+  void aLongPollingTriggerPassesEveryRowAndTheLoopsRows() throws Exception {
+    List<PollerMatrix.Row> rows = matrix(Example.TestLongIn.class, 10).longPolls().run();
+    Files.writeString(
+        Path.of("target", "poller-matrix-example-long-poll.txt"), PollerMatrix.table(rows));
+    assertThat(rows).hasSize(17);
   }
 
   /** A trigger that takes every failure for an outage: it never fails, also when stuck. */

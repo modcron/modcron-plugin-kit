@@ -99,6 +99,15 @@ final class Example {
     }
   }
 
+  /** Example In in long-poll mode, for tests: the service holds a poll until something is new. */
+  @NodeType(id = "example-in-long-test", name = "Example In (long polls)", category = "triggers")
+  public static class TestLongIn extends TestIn {
+    @Override
+    protected boolean longPolls(Config c) {
+      return true;
+    }
+  }
+
   /** The service's feed. */
   static final class Feed {
     final List<String> items = new CopyOnWriteArrayList<>();

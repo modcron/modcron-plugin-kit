@@ -36,6 +36,17 @@ import java.util.function.Function;
  *   <li><b>Upgrade</b>: a restart between two items (a server upgrade, a deploy) sends each once.
  * </ul>
  *
+ * <p>For a trigger in long-poll mode ({@code PollingTrigger.longPolls}), say {@link #longPolls()}:
+ * the rows above then tick on the trigger's interval, the step of its retries in trouble, as for
+ * any poller, and three rows more check the loop in real time:
+ *
+ * <ul>
+ *   <li><b>At once</b>: a new item is sent without a tick.
+ *   <li><b>No busy loop</b>: a service answering "nothing" at once is asked at most about once a
+ *       second.
+ *   <li><b>Quick stop</b>: a poll the service holds open is ended at once by a disable.
+ * </ul>
+ *
  * <pre>{@code
  * PollerMatrix.of(MyIn.class)
  *     .harness(fake -> NodeHarness.of(TestMyIn.class)
@@ -63,7 +74,13 @@ public final class PollerMatrix {
     STUCK,
     DISABLED,
     FIRST_RUN_OUTAGE,
-    UPGRADE
+    UPGRADE,
+    /** Long-poll mode: a new item is sent without a tick. */
+    LONG_POLL_AT_ONCE,
+    /** Long-poll mode: a service answering "nothing" at once is not asked again and again. */
+    LONG_POLL_NO_BUSY_LOOP,
+    /** Long-poll mode: a disable ends a poll the service holds open at once. */
+    LONG_POLL_QUICK_STOP
   }
 
   /** One case: its name, what it must show, and how it breaks the trigger. */
@@ -121,6 +138,7 @@ public final class PollerMatrix {
   private Duration interval = Duration.ofSeconds(60);
   private long answerCap = KitHttp.DEFAULT_ANSWER_CAP;
   private String output = "out";
+  private boolean longPolls;
   private final List<Case> extra = new ArrayList<>();
 
   private PollerMatrix(Class<?> type) {
@@ -184,6 +202,15 @@ public final class PollerMatrix {
   /** The output items leave by (default {@code out}). */
   public PollerMatrix output(String output) {
     this.output = output;
+    return this;
+  }
+
+  /**
+   * The trigger is in long-poll mode: adds the rows that check the loop (at once, no busy loop,
+   * quick stop). The standard rows tick on {@link #interval}, the trigger's step in trouble.
+   */
+  public PollerMatrix longPolls() {
+    this.longPolls = true;
     return this;
   }
 
@@ -283,6 +310,18 @@ public final class PollerMatrix {
               @Override
               public void breakIt(FakeService f, NodeHarness h, PollerMatrix m) {}
             }));
+    if (longPolls) {
+      Breakage none = (f, h, m) -> {};
+      cases.add(new Case("long poll: a new item at once", Expect.LONG_POLL_AT_ONCE, none));
+      cases.add(
+          new Case(
+              "long poll: 'nothing' at once, no busy loop", Expect.LONG_POLL_NO_BUSY_LOOP, none));
+      cases.add(
+          new Case(
+              "long poll: a held poll, then a disable",
+              Expect.LONG_POLL_QUICK_STOP,
+              (f, h, m) -> f.override(pollMethod, pollPath, x -> Answer.silent())));
+    }
     cases.addAll(extra);
     return cases;
   }
@@ -343,6 +382,12 @@ public final class PollerMatrix {
         c.breakage().breakIt(fake, null, this);
       }
       try (NodeHarness h = startAndWait(harness.apply(fake))) {
+        switch (c.expect()) {
+          case LONG_POLL_AT_ONCE, LONG_POLL_NO_BUSY_LOOP, LONG_POLL_QUICK_STOP -> {
+            return longPollRow(c, fake, h);
+          }
+          default -> {}
+        }
         String id = newItem.apply(fake);
         if (c.expect() == Expect.UPGRADE) {
           tick(h);
@@ -401,6 +446,47 @@ public final class PollerMatrix {
     }
   }
 
+  /** A long-poll row, in real time: the harness's clock stands still. */
+  private Row longPollRow(Case c, FakeService fake, NodeHarness h) {
+    String problem = null;
+    switch (c.expect()) {
+      case LONG_POLL_AT_ONCE -> {
+        String id = newItem.apply(fake);
+        Ticks.await(() -> !sent(h).isEmpty(), "the new item, with no tick");
+        Ticks.sleep(300);
+        if (!sent(h).equals(List.of(id))) problem = "expected " + id + " sent once";
+      }
+      case LONG_POLL_NO_BUSY_LOOP -> {
+        int before = fake.seen(pollMethod, pollPath).size();
+        Ticks.sleep(3_000);
+        int asked = fake.seen(pollMethod, pollPath).size() - before;
+        if (asked > 4) problem = "asked " + asked + " times in 3 s";
+        if (asked < 1) problem = "not asked again in 3 s";
+      }
+      case LONG_POLL_QUICK_STOP -> {
+        int before = fake.seen(pollMethod, pollPath).size();
+        c.breakage().breakIt(fake, h, this);
+        Ticks.await(
+            () -> fake.seen(pollMethod, pollPath).size() > before, "a poll the service holds");
+        Ticks.sleep(200);
+        long t0 = System.nanoTime();
+        h.disable();
+        Ticks.await(PollingTrigger::noRoundUnderWay, "the held poll to end");
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        if (ms > 2_000) problem = "the disable took " + ms + " ms";
+        fake.clearOverrides();
+        h.enable();
+        Ticks.awaitQuiet();
+      }
+      default -> throw new IllegalStateException(c.expect().toString());
+    }
+    NodeReport r = h.report();
+    List<String> sent = sent(h);
+    return new Row(
+        c, r.status(), r.crashes(), h.alarm() != null, sent.size(), r.status(), h.alarm() != null,
+        sent, problem == null && r.crashes() != 0 ? "crashed" : problem);
+  }
+
   private static String check(
       Expect expect,
       NodeReport during,
@@ -457,9 +543,20 @@ public final class PollerMatrix {
     return h;
   }
 
-  /** One interval on: the harness runs the tick's round on this thread. */
+  /**
+   * One interval on: the harness runs the tick's round on this thread. In long-poll mode the tick
+   * does nothing while the loop polls, so it also waits for the next poll, the loop's (within a
+   * second) or the tick's own once in trouble.
+   */
   private void tick(NodeHarness h) {
+    long before = PollingTrigger.roundsEnded();
     h.advance(interval);
+    if (longPolls && h.report().status() == NodeStatus.ENABLED) {
+      // at most a little over the loop's gap: a trigger waiting out trouble does not poll
+      Ticks.awaitUpTo(
+          () -> PollingTrigger.roundsEnded() > before,
+          PollingTrigger.MIN_LONG_POLL_GAP.plusSeconds(2));
+    }
     Ticks.awaitQuiet();
   }
 
@@ -473,6 +570,14 @@ public final class PollerMatrix {
         if (System.nanoTime() > end) {
           throw new AssertionError("Waited 20 s for " + what);
         }
+        sleep(5);
+      }
+    }
+
+    /** Waits until done, at most this long; no failure when it is not. */
+    static void awaitUpTo(java.util.function.BooleanSupplier done, Duration limit) {
+      long end = System.nanoTime() + limit.toNanos();
+      while (!done.getAsBoolean() && System.nanoTime() < end) {
         sleep(5);
       }
     }
@@ -499,7 +604,7 @@ public final class PollerMatrix {
       }
     }
 
-    private static void sleep(long ms) {
+    static void sleep(long ms) {
       try {
         Thread.sleep(ms);
       } catch (InterruptedException e) {

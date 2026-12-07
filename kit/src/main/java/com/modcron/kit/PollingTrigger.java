@@ -74,6 +74,13 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   /** The most pages one poll reads before it leaves the rest to the next. */
   public static final int MAX_PAGES = 100;
 
+  /**
+   * In long-poll mode, the shortest time from the start of a poll that sent nothing to the start of
+   * the next: a service that should hold the call open but answers "nothing new" at once is asked
+   * at most once a second.
+   */
+  public static final Duration MIN_LONG_POLL_GAP = Duration.ofSeconds(1);
+
   /** Node context key of the saved place. */
   public static final String PLACE_KEY = "kit.place";
 
@@ -109,6 +116,10 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   private volatile Thread polling;
   private final ReentrantLock pollLock = new ReentrantLock();
 
+  /** In long-poll mode: a loop of polls runs (or a tick is about to start one). */
+  private final java.util.concurrent.atomic.AtomicBoolean looping =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
   /**
    * Held around started() and stopping(), so a stop that comes while start runs closes what it
    * made.
@@ -141,6 +152,20 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
 
   /** How often to poll. */
   protected abstract Duration interval(C config);
+
+  /**
+   * Whether the service waits itself until something is new (long polling, such as Telegram's
+   * getUpdates with a timeout): then, while all is well, the trigger polls again as soon as a poll
+   * returns, not at the next tick; a poll that sent nothing and returned at once is followed by a
+   * wait of {@link #MIN_LONG_POLL_GAP}. In trouble (an outage, a refused sign-in, stuck, busy) it
+   * goes back to the ticks of {@link #interval} and the waits, alarms and failing described above,
+   * unchanged, and to the loop at the next poll that works. A stop ends a poll the service holds
+   * open at once. The interval is then the step of those retries, not of the polls. False by
+   * default: a poll at each tick.
+   */
+  protected boolean longPolls(C config) {
+    return false;
+  }
 
   /** The service's name in words, such as "Telegram", for alarms and log lines. */
   protected abstract String serviceName(C config);
@@ -395,24 +420,85 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   // ---------------------------------------------------------------- a round
 
   private void round(TriggerHost<C> host, Duration every) {
+    boolean longPoll = longPolls(host.config());
+    if (longPoll && looping.get()) {
+      return; // the long-poll loop is polling: nothing for the tick to do, and no round
+    }
+    boolean healthy = pollOnce(host, every);
+    if (longPoll && healthy && !stopped && looping.compareAndSet(false, true)) {
+      // Long polling: poll again as soon as a poll returns, while all is well; the service does
+      // the waiting. On a thread of the trigger's own, so the tick's thread is free; trouble ends
+      // the loop and goes back to the ticks and their waits.
+      try {
+        Thread.ofVirtual()
+            .name("long-poll-" + host.node().id())
+            .start(
+                () -> {
+                  try {
+                    while (!stopped && gap(lastPoll) && pollOnce(host, every)) {
+                      // the next poll at once
+                    }
+                  } finally {
+                    looping.set(false);
+                  }
+                });
+      } catch (RuntimeException | Error e) {
+        looping.set(false);
+        throw e;
+      }
+    }
+  }
+
+  /**
+   * The wait before the next poll of the loop: none after a poll that sent something or that the
+   * service held open, else the rest of {@link #MIN_LONG_POLL_GAP}, so a service that answers
+   * "nothing new" at once is not asked again and again. False if the trigger stopped meanwhile.
+   */
+  private boolean gap(LastPoll last) {
+    if (last == null || last.sent() > 0) {
+      return !stopped;
+    }
+    long left = MIN_LONG_POLL_GAP.toNanos() - last.nanos();
+    if (left <= 0) {
+      return !stopped;
+    }
+    try {
+      return !stopped && !stopping.await(left, TimeUnit.NANOSECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
+  }
+
+  /** What the last poll did: how many items it sent, and how long it took (real time). */
+  private record LastPoll(int sent, long nanos) {}
+
+  private volatile LastPoll lastPoll;
+
+  /** One poll, a round of its own; true if it worked. */
+  private boolean pollOnce(TriggerHost<C> host, Duration every) {
     ROUNDS_BEGUN.incrementAndGet();
+    lastPoll = null;
     if (stopped) {
       ROUNDS_ENDED.incrementAndGet();
-      return;
+      return false;
     }
     if (!pollLock.tryLock()) {
       host.log().debug("Poll skipped: the poll before is still running");
       ROUNDS_ENDED.incrementAndGet();
-      return;
+      return false;
     }
     Instant began = host.now();
+    long t0 = System.nanoTime();
     try {
       if (notBefore != null && began.isBefore(notBefore)) {
-        return;
+        return false;
       }
       polling = Thread.currentThread();
-      pollPages(host, false);
+      int sent = pollPages(host, false);
       succeeded(host);
+      lastPoll = new LastPoll(sent, System.nanoTime() - t0);
+      return true;
     } catch (Overloaded e) {
       // Before TriggerDisabled: Overloaded is one. The flow or the memory is short, not stopped.
       if (!stopped) {
@@ -435,11 +521,13 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       pollLock.unlock();
       ROUNDS_ENDED.incrementAndGet();
     }
+    return false;
   }
 
   /**
    * How many scheduled rounds (a poll, or a tick skipped because a poll was under way or the
-   * trigger was waiting) have ended in this JVM, of every polling trigger. For tests: move the
+   * trigger was waiting; in long-poll mode each poll of the loop, and no tick while the loop runs)
+   * have ended in this JVM, of every polling trigger. For tests: move the
    * clock on, then wait for this to grow before looking at what the trigger did.
    */
   public static long roundsEnded() {
@@ -456,7 +544,8 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   }
 
   /** Reads pages from the saved place, sends their items and saves the place after each. */
-  private void pollPages(TriggerHost<C> host, boolean byHand) throws Exception {
+  private int pollPages(TriggerHost<C> host, boolean byHand) throws Exception {
+    int sentNow = 0;
     Context ctx = host.context(Context.Level.NODE);
     JsonNode place = unsaved != null ? unsaved : ctx.get(PLACE_KEY);
     if (place == null) {
@@ -482,6 +571,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
           m = m.withAttachment(a);
         }
         host.emit(item.output(), m);
+        sentNow++;
         if (item.key() != null && sent.size() < MAX_REMEMBERED) {
           sent.add(item.key());
         }
@@ -502,9 +592,10 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
         }
       }
       if (!page.more()) {
-        return;
+        return sentNow;
       }
     }
+    return sentNow;
   }
 
   // ---------------------------------------------------------------- outcomes
