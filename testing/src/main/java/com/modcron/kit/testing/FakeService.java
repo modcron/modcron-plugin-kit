@@ -43,13 +43,27 @@ import java.util.function.Function;
  */
 public final class FakeService implements AutoCloseable {
 
-  /** One request the fake got. */
+  /**
+   * One request the fake got: its body as kept (all of it, unless {@link #keepBodies} says less)
+   * and the body's whole size.
+   */
   public record Seen(
       String method,
       String path,
       Map<String, String> query,
       Map<String, List<String>> headers,
-      byte[] body) {
+      byte[] body,
+      long size) {
+    /** A request whose body was kept whole. */
+    public Seen(
+        String method,
+        String path,
+        Map<String, String> query,
+        Map<String, List<String>> headers,
+        byte[] body) {
+      this(method, path, query, headers, body, body.length);
+    }
+
     /** A query parameter, decoded, or null. */
     public String q(String name) {
       return query.get(name);
@@ -177,6 +191,7 @@ public final class FakeService implements AutoCloseable {
   private final FakeClock clock = new FakeClock();
   private volatile TestProxy proxy;
   private volatile boolean closed;
+  private volatile long keep = Long.MAX_VALUE;
 
   private FakeService() throws IOException {
     server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 100);
@@ -234,6 +249,16 @@ public final class FakeService implements AutoCloseable {
     return this;
   }
 
+  /**
+   * Keeps at most this many bytes of each request's body; the rest is read and counted ({@link
+   * Seen#size}) but not kept: for a limit test of an upload, where the fake runs in the same small
+   * heap.
+   */
+  public FakeService keepBodies(long bytes) {
+    this.keep = Math.max(0, bytes);
+    return this;
+  }
+
   /** What the fake got, in order. */
   public List<Seen> seen() {
     return List.copyOf(seen);
@@ -255,13 +280,26 @@ public final class FakeService implements AutoCloseable {
 
   private void serve(HttpExchange x) throws IOException {
     long arrived = clock.nanos();
+    java.io.ByteArrayOutputStream kept = new java.io.ByteArrayOutputStream();
+    long size = 0;
+    try (java.io.InputStream in = x.getRequestBody()) {
+      byte[] buffer = new byte[64 * 1024];
+      for (int n; (n = in.read(buffer)) > 0; ) {
+        long room = keep - kept.size();
+        if (room > 0) {
+          kept.write(buffer, 0, (int) Math.min(room, n));
+        }
+        size += n;
+      }
+    }
     Seen s =
         new Seen(
             x.getRequestMethod(),
             x.getRequestURI().getRawPath(),
             query(x.getRequestURI().getRawQuery()),
             Collections.unmodifiableMap(new LinkedHashMap<>(x.getRequestHeaders())),
-            x.getRequestBody().readAllBytes());
+            kept.toByteArray(),
+            size);
     seen.add(s);
     String k = key(s.method(), s.path());
     Function<Seen, Answer> script = overrides.getOrDefault(k, scripts.get(k));

@@ -23,6 +23,8 @@ public final class KitRequest {
   final Map<String, String> headers = new LinkedHashMap<>();
   final Set<String> secrets = new LinkedHashSet<>();
   byte[] body;
+  java.util.function.Supplier<java.io.InputStream> stream;
+  long streamLength = -1;
   String contentType;
   boolean attachment;
   Duration timeout;
@@ -115,8 +117,33 @@ public final class KitRequest {
   /** A body of bytes with its content type. */
   public KitRequest body(byte[] bytes, String contentType) {
     this.body = bytes;
+    this.stream = null;
     this.contentType = contentType;
     return this;
+  }
+
+  /**
+   * A body read from a stream as it is sent, never held whole: for an upload of a file the node
+   * already has, such as an attachment ({@code attachment::openStream}), with no copy and nothing
+   * more held in working memory. The supplier is asked for a fresh stream for each try: once for a
+   * POST or PATCH, which is never sent again once it may have reached the service, and again only
+   * after a 429 or a connection that was never made. The stream is closed when it has been sent.
+   *
+   * @param length the body's length in bytes (sent as Content-Length), or -1 if it is not known
+   *     (sent in chunks)
+   */
+  public KitRequest body(
+      java.util.function.Supplier<java.io.InputStream> body, long length, String contentType) {
+    this.stream = java.util.Objects.requireNonNull(body, "body");
+    this.streamLength = length;
+    this.body = null;
+    this.contentType = contentType;
+    return this;
+  }
+
+  /** A multipart/form-data body, streamed part by part (see {@link Multipart}). */
+  public KitRequest body(Multipart form) {
+    return body(form::open, form.length(), form.contentType());
   }
 
   /**

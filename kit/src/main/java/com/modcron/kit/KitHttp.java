@@ -359,11 +359,7 @@ public final class KitHttp implements AutoCloseable {
       if (r.contentType != null) {
         b.setHeader("Content-Type", r.contentType);
       }
-      b.method(
-          r.method,
-          r.body == null
-              ? HttpRequest.BodyPublishers.noBody()
-              : HttpRequest.BodyPublishers.ofByteArray(r.body));
+      b.method(r.method, publisher(r));
       HttpResponse<InputStream> response;
       try {
         response = client.send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
@@ -464,6 +460,22 @@ public final class KitHttp implements AutoCloseable {
         }
       }
     }
+  }
+
+  /** The request's body as the JDK sends it: none, its bytes, or read from its stream as sent. */
+  private static HttpRequest.BodyPublisher publisher(KitRequest r) {
+    if (r.stream != null) {
+      if (r.streamLength == 0) {
+        return HttpRequest.BodyPublishers.noBody();
+      }
+      HttpRequest.BodyPublisher streamed = HttpRequest.BodyPublishers.ofInputStream(r.stream);
+      return r.streamLength > 0
+          ? HttpRequest.BodyPublishers.fromPublisher(streamed, r.streamLength)
+          : streamed;
+    }
+    return r.body == null
+        ? HttpRequest.BodyPublishers.noBody()
+        : HttpRequest.BodyPublishers.ofByteArray(r.body);
   }
 
   private CallFailed httpError(
