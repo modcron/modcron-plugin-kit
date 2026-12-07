@@ -12,6 +12,7 @@ import com.modcron.node.NodeHost;
 import com.modcron.node.NodeType;
 import com.modcron.node.Outputs;
 import com.modcron.node.ProcessNode;
+import com.modcron.testing.TestServices;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -43,6 +44,10 @@ import tools.jackson.databind.json.JsonMapper;
  *   ... server.arrived() ...
  * }
  * }</pre>
+ *
+ * <p>Nodes that name a service get it as on a server, its secret fields filled in: give the
+ * service's record class to {@link #start} with the node types, and the service to {@link
+ * #service} before {@link #deploy}.
  */
 public final class SmallServer implements AutoCloseable {
   /** What reached the sink: the payload and the size of each attachment, by name. */
@@ -79,6 +84,7 @@ public final class SmallServer implements AutoCloseable {
   private final List<Arrived> arrived = new CopyOnWriteArrayList<>();
   private final List<Node> nodes = new ArrayList<>();
   private final List<Connection> wires = new ArrayList<>();
+  private final TestServices services = new TestServices();
 
   private SmallServer(Class<?>... nodeTypes) {
     long headroom = Math.max(MIN_HEADROOM, Runtime.getRuntime().maxMemory() / 4);
@@ -92,6 +98,7 @@ public final class SmallServer implements AutoCloseable {
               .classPathNodeTypes(false)
               .nodeTypes(types.toArray(Class<?>[]::new))
               .workBytes(workBytes, headroom - workBytes)
+              .serviceCredentials(services.credentials())
               .build();
       engine.start();
     } catch (RuntimeException | Error e) {
@@ -101,7 +108,10 @@ public final class SmallServer implements AutoCloseable {
     nodes.add(node(SINK_ID, "kit-small-server-sink", Map.of("key", key), JSON));
   }
 
-  /** Starts an engine with these node types (and service types) and the sink. */
+  /**
+   * Starts an engine with these node types and service types (the record classes of the services
+   * given to {@link #service}) and the sink.
+   */
   public static SmallServer start(Class<?>... nodeTypes) {
     return new SmallServer(nodeTypes);
   }
@@ -122,6 +132,39 @@ public final class SmallServer implements AutoCloseable {
     return this;
   }
 
+  /**
+   * A service the nodes can name, as on a server: its settings in the configuration and its secret
+   * fields (a token, a password) given to the nodes as from the server's secrets store, and blanked
+   * in log lines. Its record class must be one given to {@link #start}.
+   *
+   * @throws IllegalArgumentException in words if its type was not given to {@link #start}
+   */
+  public SmallServer service(String name, Record service) {
+    com.modcron.node.ServiceType t =
+        service.getClass().getAnnotation(com.modcron.node.ServiceType.class);
+    if (t == null) {
+      throw new IllegalArgumentException(service.getClass().getName() + " has no @ServiceType");
+    }
+    boolean known =
+        engine.monitor().serviceTypes().stream().anyMatch(info -> info.id().equals(t.id()));
+    if (!known) {
+      throw new IllegalArgumentException(
+          "The service type "
+              + t.id()
+              + " is not in this engine: give "
+              + service.getClass().getSimpleName()
+              + ".class to SmallServer.start(...) with the node types");
+    }
+    services.service(name, service);
+    return this;
+  }
+
+  /** The access token a node gets for an OAuth service given to {@link #service}. */
+  public SmallServer accessToken(String serviceName, String token) {
+    services.accessToken(serviceName, token);
+    return this;
+  }
+
   /** Wires an output of one node to another. */
   public SmallServer wire(String from, String output, String to) {
     wires.add(
@@ -139,6 +182,7 @@ public final class SmallServer implements AutoCloseable {
 
   /** Puts the flow in the configuration and deploys it: every node starts at once. */
   public void deploy() {
+    services.putInto(engine);
     engine
         .configure()
         .putFlow(new Flow("kit-small", "default", "kit-small", "", nodes, wires, List.of()));
