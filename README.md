@@ -74,7 +74,7 @@ public Outputs onMessage(Message in, NodeHost<Config> host) throws NodeError {
 }
 ```
 
-`KitHttp.of(host, base)` takes the node's working memory, log, clock, waits and "simulated" from the host. `KitHttp.of(host, base, TlsTrust.UNVERIFIED)` gives a client that does not check the server's certificate, only to a node whose type says `skipsTlsChecks` for its config.
+`KitHttp.of(host, base)` takes the node's working memory, log, clock, waits (`host::sleep`) and "simulated" from the host. Only a processing node's handler can wait on the host: a trigger gives the client its own waits, `.waits(...)`, and a `PollingTrigger` makes its client with `client(host, base)`, which does. `KitHttp.of(host, base, TlsTrust.UNVERIFIED)` gives a client that does not check the server's certificate, only to a node whose type says `skipsTlsChecks` for its config.
 
 **Close the client** (try-with-resources, or in `stop`). Clients made with `KitHttp.of` share one JDK client per trust with every other one in your plugin: one selector thread and one connection pool, so nodes calling the same service reuse connections. The last client to close shuts it down, so no thread of it keeps your plugin's classes alive after the plugin is replaced. The shared client is made from the host's builder when the first client of its trust is built: a change to the server's outbound proxy reaches it once every client of that trust has closed (the nodes stopped or redeployed), and two engines in one JVM (tests with two harnesses open at once) share it.
 
@@ -102,8 +102,7 @@ public class ExampleIn extends PollingTrigger<ExampleIn.Config> {
   @Override protected String serviceName(Config c) { return "Example"; }
 
   @Override protected void started(TriggerHost<Config> host) {
-    http = KitHttp.of(host, host.config().base()).service("Example")
-        .waits(waits())                                   // a trigger's waits, which a stop ends
+    http = client(host, host.config().base()).service("Example")   // with the trigger's waits, which a stop ends
         .bearer(Tokens.of(host, host.config().account()))
         .build();
   }

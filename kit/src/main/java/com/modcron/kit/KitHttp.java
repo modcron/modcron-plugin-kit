@@ -8,7 +8,6 @@ import com.modcron.node.NodeError;
 import com.modcron.node.NodeHost;
 import com.modcron.node.NodeMemory;
 import com.modcron.node.TlsTrust;
-import com.modcron.node.TriggerHost;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.ConnectException;
@@ -225,9 +224,9 @@ public final class KitHttp implements AutoCloseable {
   /**
    * A builder for a node's client of the service at this base address, from {@code
    * host.httpClient()}, sharing the plugin's JDK client that checks servers' certificates, with the
-   * node's working memory, log and clock. A processing node's waits go through {@code host::sleep};
-   * a trigger has none, so it must give its own ({@link Builder#waits}, such as {@code
-   * PollingTrigger.waits()}).
+   * node's working memory, log and clock. Its waits go through {@code host::sleep}, which only a
+   * processing node's handler has: a trigger gives its own ({@link Builder#waits}, such as {@code
+   * PollingTrigger.waits()}, or {@code PollingTrigger.client(host, base)}, which does).
    *
    * @throws IllegalArgumentException in words if the base address is not one
    */
@@ -249,13 +248,36 @@ public final class KitHttp implements AutoCloseable {
 
   private static Builder of(
       NodeHost<?> host, HttpClient.Builder client, TlsTrust trust, String baseAddress) {
-    Builder b = builder(client, baseAddress).memory(host.memory()).log(host.log()).clock(host::now);
-    if (!(host instanceof TriggerHost<?>)) {
-      b.waits(host::sleep);
-    }
+    // The host's own wait, unless the caller gives one: the engine has one host class for every
+    // node, so whether a host is a trigger's cannot be told from its class.
+    Builder b =
+        builder(client, baseAddress)
+            .memory(host.memory())
+            .log(host.log())
+            .clock(host::now)
+            .waits(hostWait(host));
     b.trust = trust;
     b.simulating = host.simulating();
     return b;
+  }
+
+  /**
+   * {@code host::sleep}, which only a processing node's handler may call; elsewhere (a trigger, a
+   * node's start) the engine refuses it, and the refusal then says what to do instead.
+   */
+  private static Sleeper hostWait(NodeHost<?> host) {
+    return d -> {
+      try {
+        host.sleep(d);
+      } catch (IllegalStateException notHere) {
+        throw new IllegalStateException(
+            "This client cannot wait here ("
+                + notHere.getMessage()
+                + "): a trigger gives it a wait of its own with waits(...), such as"
+                + " PollingTrigger.waits()",
+            notHere);
+      }
+    };
   }
 
   /**

@@ -281,6 +281,17 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     };
   }
 
+  /**
+   * A builder for this trigger's client of the service at this base address: {@link
+   * KitHttp#of(com.modcron.node.NodeHost, String)} with the trigger's own {@link #waits()}, which a
+   * stop ends at once. Make it in {@link #started} and close it in {@link #stopping}.
+   *
+   * @throws IllegalArgumentException in words if the base address is not one
+   */
+  protected KitHttp.Builder client(TriggerHost<C> host, String baseAddress) {
+    return KitHttp.of(host, baseAddress).waits(waits());
+  }
+
   final void checkNotStopped() {
     if (stopped) {
       throw new Stopped();
