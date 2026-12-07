@@ -1,0 +1,952 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.modcron.kit;
+
+import com.modcron.node.Logger;
+import com.modcron.node.MemoryEstimate;
+import com.modcron.node.MemoryLease;
+import com.modcron.node.NodeError;
+import com.modcron.node.NodeHost;
+import com.modcron.node.NodeMemory;
+import com.modcron.node.TlsTrust;
+import com.modcron.node.TriggerHost;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.URI;
+import java.net.UnknownHostException;
+import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Supplier;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * An HTTP client for one service with the house rules every Modcron plugin keeps. It is built from
+ * {@code host.httpClient()}, so it goes through the server's outbound proxy, signs in to it, and
+ * trusts what the server trusts; the kit never replaces the proxy, its sign-in or the trust.
+ *
+ * <ul>
+ *   <li><b>No resend once sent.</b> A POST or PATCH (any method but GET, HEAD, PUT, DELETE and
+ *       OPTIONS) is never sent again once it may have reached the service: after a timeout, a lost
+ *       connection or a 5xx its error says it may or may not have been carried out. It is sent
+ *       again only when it provably never arrived (the connection was never made) or the service
+ *       said it did nothing (429). GET, HEAD, PUT, DELETE and OPTIONS are also sent again after
+ *       502, 503 or 504 and after a timeout or a lost connection.
+ *   <li><b>Throttling.</b> A 429 is tried again after the time Retry-After says, else 1, 2, 4 …
+ *       seconds; each wait is at most {@link #MAX_WAIT}, with at most {@link #MAX_TRIES} tries in
+ *       all. A service that asks for a longer wait is not tried again at once: the error says how
+ *       long it asked for ({@link CallFailed#retryAfter()}), so a poller waits that long.
+ *   <li><b>Answer caps.</b> An answer is read up to the answer cap (10 MB by default); one asked
+ *       for as an attachment ({@link KitRequest#asAttachment()}) up to the attachment cap (50 MB by
+ *       default). A larger answer is an error in words, never an out-of-memory. Its bytes are held
+ *       under the node's working memory ({@code host.memory()}).
+ *   <li><b>Paths</b> stay under the service's base address (see {@link BaseAddress}); an address
+ *       with user info is refused.
+ *   <li><b>Secrets</b> (given to the builder or the request) are blanked in every error, log line
+ *       and error answer the kit writes.
+ *   <li><b>Waits</b> go through the caller's {@link Sleeper}, so a stop ends them at once.
+ *   <li><b>Simulated</b> ({@code host.simulating()}, the UI's preview), a call makes one try only
+ *       and never waits, and its error says in words what a real run would have done ("… asked us
+ *       to wait 30 s; a real run would wait and try again").
+ * </ul>
+ *
+ * <p><b>Shared clients.</b> Clients made with {@link #of} share one JDK client per trust (checking
+ * the server's certificate, or not) with every other such client of the plugin: one selector thread
+ * and one connection pool, so nodes calling the same service reuse its connections. A client holds
+ * its share from {@link Builder#build} until {@link #close}; the last to let go shuts the JDK
+ * client down, so no thread of it keeps the plugin's classes alive after the plugin is replaced.
+ * Close it when the node stops. A client made with {@link #builder} from a builder of your own has
+ * a JDK client of its own, shut down at {@link #close}.
+ */
+public final class KitHttp implements AutoCloseable {
+  /** The answer cap by default: 10 MB. */
+  public static final long DEFAULT_ANSWER_CAP = 10L * 1024 * 1024;
+
+  /** The attachment cap by default: 50 MB. */
+  public static final long DEFAULT_ATTACHMENT_CAP = 50L * 1024 * 1024;
+
+  /** Tries in all, the first included. */
+  public static final int MAX_TRIES = 5;
+
+  /** The longest single wait between two tries. */
+  public static final Duration MAX_WAIT = Duration.ofSeconds(60);
+
+  /** The time limit for an answer by default. */
+  public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
+
+  /** How much of a service's error answer is kept, in characters. */
+  public static final int ERROR_ANSWER_CHARS = 2000;
+
+  /** How much of a service's error answer the error's words quote, in characters. */
+  static final int QUOTED_CHARS = 300;
+
+  /** How much of an error answer is read at all. */
+  static final int ERROR_ANSWER_BYTES = 64 * 1024;
+
+  /** What the working memory grows by while an answer of unknown length is read. */
+  static final int CHUNK = 64 * 1024;
+
+  /** What the error says of a request that was not sent again. */
+  public static final String NOT_REPEATED =
+      "; the request may or may not have been carried out (not repeated, as it is not safe to"
+          + " repeat)";
+
+  static final JsonMapper JSON = JsonMapper.builder().build();
+
+  /** Where every JDK client of the kit runs its work: virtual threads, never shut down. */
+  static final ExecutorService EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
+
+  /**
+   * The shared JDK clients, one per trust. Keyed by trust alone: a server has one engine, so one
+   * outbound proxy. A JVM running two engines with different proxies at once (two test harnesses
+   * open together) would share the first one's client while both hold it.
+   */
+  static final Map<TlsTrust, Shared> SHARED = new java.util.EnumMap<>(TlsTrust.class);
+
+  /** One shared JDK client and how many {@link KitHttp}s hold it. */
+  static final class Shared {
+    final TlsTrust trust;
+    final HttpClient client;
+    int holders; // guarded by SHARED
+
+    Shared(TlsTrust trust, HttpClient client) {
+      this.trust = trust;
+      this.client = client;
+    }
+  }
+
+  /**
+   * Takes a hold on the shared client for this trust, made from {@code host}'s builder if there is
+   * none. The host is asked every time, so a node whose type does not say it skips TLS checks is
+   * refused the unverified one in core's words, even while another node holds it.
+   */
+  static Shared acquire(TlsTrust trust, HttpClient.Builder fromHost) {
+    synchronized (SHARED) {
+      Shared s = SHARED.get(trust);
+      if (s == null) {
+        s = new Shared(trust, build(fromHost));
+        SHARED.put(trust, s);
+      }
+      s.holders++;
+      return s;
+    }
+  }
+
+  /** Gives a hold back; the last one shuts the client down. */
+  static void release(Shared s) {
+    synchronized (SHARED) {
+      if (--s.holders > 0) {
+        return;
+      }
+      SHARED.remove(s.trust, s);
+    }
+    s.client.shutdownNow();
+  }
+
+  /**
+   * Builds a JDK client that follows no redirect (one could leave the base address) and runs on
+   * virtual threads, with no plugin class loader in the context of the selector thread it starts
+   * (that thread inherits its creator's and would keep a replaced plugin's loader alive).
+   */
+  static HttpClient build(HttpClient.Builder builder) {
+    Thread me = Thread.currentThread();
+    ClassLoader before = me.getContextClassLoader();
+    me.setContextClassLoader(ClassLoader.getPlatformClassLoader());
+    try {
+      return builder.followRedirects(HttpClient.Redirect.NEVER).executor(EXECUTOR).build();
+    } finally {
+      me.setContextClassLoader(before);
+    }
+  }
+
+  private final HttpClient client;
+  private final Shared shared; // null: the client is this one's own
+  private final java.util.concurrent.atomic.AtomicBoolean closed =
+      new java.util.concurrent.atomic.AtomicBoolean();
+  private final BaseAddress base;
+  private final String service;
+  private final Duration timeout;
+  private final long answerCap;
+  private final long attachmentCap;
+  private final int maxTries;
+  private final Duration maxWait;
+  private final Sleeper sleeper;
+  private final Secrets secrets;
+  private final NodeMemory memory;
+  private final boolean simulating;
+  private final Logger log;
+  private final Supplier<Instant> clock;
+  private final Tokens tokens;
+  private final Map<String, String> headers;
+
+  private KitHttp(Builder b) {
+    if (b.trust != null) {
+      this.shared = acquire(b.trust, b.client);
+      this.client = shared.client;
+    } else {
+      this.shared = null;
+      this.client = build(b.client);
+    }
+    this.base = b.base;
+    this.service = b.service;
+    this.timeout = b.timeout;
+    this.answerCap = b.answerCap;
+    this.attachmentCap = b.attachmentCap;
+    this.maxTries = b.simulating ? 1 : b.maxTries;
+    this.maxWait = b.maxWait;
+    this.sleeper = b.sleeper;
+    this.secrets = Secrets.of(b.secrets);
+    this.memory = b.memory;
+    this.simulating = b.simulating;
+    this.log = b.log;
+    this.clock = b.clock;
+    this.tokens = b.tokens;
+    this.headers = Map.copyOf(b.headers);
+  }
+
+  /**
+   * A builder for a node's client of the service at this base address, from {@code
+   * host.httpClient()}, sharing the plugin's JDK client that checks servers' certificates, with the
+   * node's working memory, log and clock. A processing node's waits go through {@code host::sleep};
+   * a trigger has none, so it must give its own ({@link Builder#waits}, such as {@code
+   * PollingTrigger.waits()}).
+   *
+   * @throws IllegalArgumentException in words if the base address is not one
+   */
+  public static Builder of(NodeHost<?> host, String baseAddress) {
+    return of(host, host.httpClient(), TlsTrust.VERIFIED, baseAddress);
+  }
+
+  /**
+   * As {@link #of(NodeHost, String)}, checking the service's certificate or not ({@code
+   * host.httpClient(trust)}, Node API 0.5): {@link TlsTrust#UNVERIFIED} only for a node whose type
+   * says {@code skipsTlsChecks} for its config.
+   *
+   * @throws NodeError in core's words when this node's type does not say it skips TLS checks
+   * @throws IllegalArgumentException in words if the base address is not one
+   */
+  public static Builder of(NodeHost<?> host, String baseAddress, TlsTrust trust) throws NodeError {
+    return of(host, host.httpClient(trust), trust, baseAddress);
+  }
+
+  private static Builder of(
+      NodeHost<?> host, HttpClient.Builder client, TlsTrust trust, String baseAddress) {
+    Builder b = builder(client, baseAddress).memory(host.memory()).log(host.log()).clock(host::now);
+    if (!(host instanceof TriggerHost<?>)) {
+      b.waits(host::sleep);
+    }
+    b.trust = trust;
+    b.simulating = host.simulating();
+    return b;
+  }
+
+  /**
+   * A builder from a client builder of your own, such as {@code host.httpClient()} with settings of
+   * yours: the client gets a JDK client of its own. Redirects are not followed (a redirect could
+   * leave the base address); set nothing else that replaces the server's proxy, its sign-in or its
+   * trust.
+   */
+  public static Builder builder(HttpClient.Builder client, String baseAddress) {
+    return new Builder(client, BaseAddress.of(baseAddress));
+  }
+
+  /** The base address every call stays under. */
+  public BaseAddress base() {
+    return base;
+  }
+
+  /**
+   * Whether this client is a simulated node's ({@code host.simulating()}): one try, no wait, and
+   * words on what a real run would do.
+   */
+  public boolean simulating() {
+    return simulating;
+  }
+
+  /** The text with every secret this client knows blanked. */
+  public String scrub(String text) {
+    return secrets.scrub(text);
+  }
+
+  /** Whether a method is safe to send twice: GET, HEAD, PUT, DELETE and OPTIONS. */
+  public static boolean safeToRepeat(String method) {
+    return switch (method.toUpperCase(Locale.ROOT)) {
+      case "GET", "HEAD", "PUT", "DELETE", "OPTIONS" -> true;
+      default -> false;
+    };
+  }
+
+  /**
+   * Makes the call by the house rules and returns the answer (any status below 400). Close the
+   * answer when done (try-with-resources) to give its working memory back.
+   *
+   * @throws CallFailed in words for every failure; see {@link CallFailed.Kind}
+   * @throws com.modcron.node.NeedsSigningIn if the client's {@link Tokens} say so
+   * @throws com.modcron.node.Overloaded if the server has no working memory for the answer now
+   */
+  public KitAnswer send(KitRequest r) throws NodeError {
+    if (closed.get()) {
+      throw new IllegalStateException("This client is closed");
+    }
+    Secrets s = secrets.and(r.secrets);
+    URI uri;
+    try {
+      uri = base.resolve(r.path, r.query);
+    } catch (IllegalArgumentException e) {
+      throw failed(s, CallFailed.Kind.NOT_ON_SERVICE, e.getMessage(), 0, null, false, "");
+    }
+    boolean safe = safeToRepeat(r.method);
+    long cap = r.attachment ? attachmentCap : answerCap;
+    Duration limit = r.timeout != null ? r.timeout : timeout;
+    boolean tokenRefreshed = false;
+    for (int attempt = 1; ; attempt++) {
+      String token = null;
+      HttpRequest.Builder b = HttpRequest.newBuilder(uri).timeout(limit);
+      headers.forEach(b::header);
+      r.headers.forEach(b::header);
+      if (tokens != null) {
+        token = tokens.token();
+        s = s.and(Set.of(token));
+        b.setHeader("Authorization", "Bearer " + token);
+      }
+      if (r.contentType != null) {
+        b.setHeader("Content-Type", r.contentType);
+      }
+      b.method(
+          r.method,
+          r.body == null
+              ? HttpRequest.BodyPublishers.noBody()
+              : HttpRequest.BodyPublishers.ofByteArray(r.body));
+      HttpResponse<InputStream> response;
+      try {
+        response = client.send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw failed(
+            s,
+            CallFailed.Kind.STOPPED,
+            "The call to " + service + " was ended: the node is stopping",
+            0,
+            null,
+            false,
+            "");
+      } catch (IOException e) {
+        boolean neverSent = neverConnected(e);
+        CallFailed.Kind kind = neverSent ? CallFailed.Kind.UNREACHABLE : CallFailed.Kind.NO_ANSWER;
+        String what = neverSent ? unreachable(e) : noAnswer(e, limit, safe);
+        if ((neverSent || safe) && attempt < maxTries) {
+          waitThenRetry(s, backoff(attempt), what, attempt);
+          continue;
+        }
+        throw failed(
+            s,
+            kind,
+            what + realRun(kind, null, neverSent || safe),
+            0,
+            null,
+            !neverSent && !safe,
+            "");
+      }
+      int status = response.statusCode();
+      Map<String, String> h = headersOf(response);
+      if (status >= 400) {
+        String answer = errorAnswer(response, s);
+        Duration retryAfter = retryAfter(h.get("retry-after"));
+        if (status == 401 && tokens != null && !tokenRefreshed && safe && attempt < maxTries) {
+          tokenRefreshed = true;
+          tokens.refused(token);
+          continue;
+        }
+        if (status == 429) {
+          Duration wait = retryAfter != null ? retryAfter : backoff(attempt);
+          String what = service + " is throttling calls (429 Too Many Requests)";
+          if (attempt < maxTries && wait.compareTo(maxWait) <= 0) {
+            waitThenRetry(s, wait, what, attempt);
+            continue;
+          }
+          throw failed(
+              s,
+              CallFailed.Kind.THROTTLED,
+              throttled(retryAfter, attempt),
+              status,
+              retryAfter,
+              false,
+              answer);
+        }
+        boolean gateway = status == 502 || status == 503 || status == 504;
+        if (gateway && safe) {
+          Duration wait = retryAfter != null ? retryAfter : backoff(attempt);
+          if (attempt < maxTries && wait.compareTo(maxWait) <= 0) {
+            waitThenRetry(s, wait, service + " answered " + statusText(status), attempt);
+            continue;
+          }
+        }
+        throw httpError(s, r, status, retryAfter, answer, attempt);
+      }
+      MemoryLease[] lease = new MemoryLease[1];
+      try (InputStream in = response.body()) {
+        long length = contentLength(h);
+        if (length > cap) {
+          throw tooLarge(s, cap, r.attachment, status);
+        }
+        lease[0] = memory.reserve(MemoryEstimate.bytes(length >= 0 ? length : CHUNK));
+        byte[] body = read(in, length, cap, lease, s, r.attachment, status, limit);
+        KitAnswer a = new KitAnswer(status, h, body, lease[0], service);
+        lease[0] = null;
+        return a;
+      } catch (IOException e) {
+        String what = "The answer from " + service + " broke off: " + cause(e);
+        if (safe && attempt < maxTries) {
+          waitThenRetry(s, backoff(attempt), what, attempt);
+          continue;
+        }
+        throw failed(
+            s,
+            CallFailed.Kind.NO_ANSWER,
+            what + (safe ? realRun(CallFailed.Kind.NO_ANSWER, null, true) : NOT_REPEATED),
+            status,
+            null,
+            !safe,
+            "");
+      } finally {
+        if (lease[0] != null) {
+          lease[0].close();
+        }
+      }
+    }
+  }
+
+  private CallFailed httpError(
+      Secrets s, KitRequest r, int status, Duration retryAfter, String answer, int attempt) {
+    boolean safe = safeToRepeat(r.method);
+    String quoted = answer.isEmpty() ? "" : ": " + cut(answer, QUOTED_CHARS);
+    if (status >= 500) {
+      String tries = attempt > 1 ? " (" + attempt + " tries)" : "";
+      String what = service + " answered " + statusText(status) + tries + quoted;
+      boolean unknown = !safe;
+      return failed(
+          s,
+          CallFailed.Kind.UNAVAILABLE,
+          what
+              + (unknown
+                  ? NOT_REPEATED
+                  : realRun(CallFailed.Kind.UNAVAILABLE, retryAfter, isGateway(status))),
+          status,
+          retryAfter,
+          unknown,
+          answer);
+    }
+    CallFailed.Kind kind =
+        status == 401 || status == 403 ? CallFailed.Kind.SIGN_IN_REFUSED : CallFailed.Kind.REFUSED;
+    return failed(
+        s,
+        kind,
+        service + " answered " + statusText(status) + quoted,
+        status,
+        retryAfter,
+        false,
+        answer);
+  }
+
+  private static boolean isGateway(int status) {
+    return status == 502 || status == 503 || status == 504;
+  }
+
+  /** What a simulated call adds: what a real run would have done; empty in a real run. */
+  private String realRun(CallFailed.Kind kind, Duration retryAfter, boolean wouldRetry) {
+    if (!simulating || !wouldRetry) {
+      return "";
+    }
+    return switch (kind) {
+      case THROTTLED -> "; a real run would wait and try again";
+      default -> "; a real run would try again";
+    };
+  }
+
+  private String throttled(Duration retryAfter, int attempt) {
+    String asked = retryAfter == null ? "" : " and asked us to wait " + words(retryAfter);
+    if (simulating) {
+      return service
+          + " is throttling calls (429 Too Many Requests)"
+          + asked
+          + "; a real run would wait and try again";
+    }
+    if (retryAfter != null && retryAfter.compareTo(maxWait) > 0) {
+      return service
+          + " is throttling calls (429 Too Many Requests)"
+          + asked
+          + ", longer than a call waits ("
+          + words(maxWait)
+          + ")";
+    }
+    return service
+        + " is still throttling calls (429 Too Many Requests) after "
+        + attempt
+        + " tries"
+        + asked;
+  }
+
+  private String unreachable(IOException e) {
+    return "Could not reach " + service + ": " + cause(e) + " (nothing was sent)";
+  }
+
+  private String noAnswer(IOException e, Duration limit, boolean safe) {
+    String what =
+        e instanceof HttpTimeoutException
+            ? service + " did not answer within " + words(limit)
+            : "The connection to " + service + " was lost: " + cause(e);
+    return safe ? what : what + NOT_REPEATED;
+  }
+
+  private void waitThenRetry(Secrets s, Duration wait, String why, int attempt) throws CallFailed {
+    if (log != null) {
+      log.info(
+          s.scrub(
+              why
+                  + "; waiting "
+                  + words(wait)
+                  + ", then trying again (try "
+                  + (attempt + 1)
+                  + " of "
+                  + maxTries
+                  + ")"));
+    }
+    if (wait.isZero() || wait.isNegative()) {
+      return;
+    }
+    if (sleeper == null) {
+      throw new IllegalStateException("This client has no way to wait: give it waits(...)");
+    }
+    try {
+      sleeper.sleep(wait);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw failed(
+          s,
+          CallFailed.Kind.STOPPED,
+          "The call to " + service + " was ended: the node is stopping",
+          0,
+          null,
+          false,
+          "");
+    }
+  }
+
+  private CallFailed failed(
+      Secrets s,
+      CallFailed.Kind kind,
+      String what,
+      int status,
+      Duration retryAfter,
+      boolean unknown,
+      String answer) {
+    // No cause is kept: its words and stack may hold the address, and so a secret in it.
+    return new CallFailed(kind, s.scrub(what), status, retryAfter, unknown, answer, null);
+  }
+
+  private CallFailed tooLarge(Secrets s, long cap, boolean attachment, int status) {
+    return failed(
+        s,
+        CallFailed.Kind.TOO_LARGE,
+        "The answer from "
+            + service
+            + " is larger than "
+            + megabytes(cap)
+            + ", the most this node reads"
+            + (attachment ? " as an attachment" : ""),
+        status,
+        null,
+        false,
+        "");
+  }
+
+  /**
+   * Reads the answer under the working memory in {@code lease[0]}. An answer of unknown length is
+   * read in chunks, each counted as it comes, then joined into one array: for the moment of the
+   * join, the chunks and the array are both held, so twice its length is counted.
+   *
+   * <p>When the share has no room for the next chunk or the join, the client gives its lease back
+   * and takes twice (what it has read so far and {@link #ALONE_STEP} more; at most twice the cap;
+   * for the join, exactly twice the answer) as one reservation, which the server gives alone
+   * (nothing else held, the heap has room); when the answer outgrows it, again so. Never more than
+   * the answer needs by a step, so an answer that fits alone is read. It waits for each up to the
+   * call's time limit (a simulated call does not wait): without the wait, two nodes reading large
+   * answers at once each refuse the other, poll after poll; with it, one reads while the other
+   * waits, the chunks it has read meanwhile in the heap but not counted. Refused, it is {@code
+   * Overloaded}, as any reservation.
+   */
+  private byte[] read(
+      InputStream in,
+      long length,
+      long cap,
+      MemoryLease[] lease,
+      Secrets s,
+      boolean attachment,
+      int status,
+      Duration limit)
+      throws IOException, CallFailed {
+    if (length >= 0) {
+      byte[] data = in.readNBytes((int) length);
+      if (data.length < length) {
+        throw new IOException("the answer ended after " + data.length + " of " + length + " bytes");
+      }
+      return data;
+    }
+    List<byte[]> chunks = new ArrayList<>();
+    long total = 0;
+    long alone = -1; // what the reservation taken alone covers (chunks and array); -1: none yet
+    while (true) {
+      byte[] chunk = in.readNBytes(CHUNK);
+      if (chunk.length == 0) {
+        break;
+      }
+      total += chunk.length;
+      if (total > cap) {
+        throw tooLarge(s, cap, attachment, status);
+      }
+      if (!chunks.isEmpty()) {
+        alone = fit(lease, alone, chunk.length, total, false, cap, limit);
+      }
+      chunks.add(chunk);
+      if (chunk.length < CHUNK) {
+        break;
+      }
+    }
+    if (chunks.size() == 1) {
+      return chunks.getFirst(); // already the whole answer
+    }
+    // The whole answer in one array, beside the chunks until they are dropped.
+    fit(lease, alone, total, total, true, cap, limit);
+    byte[] data = new byte[(int) total];
+    int at = 0;
+    for (byte[] c : chunks) {
+      System.arraycopy(c, 0, data, at, c.length);
+      at += c.length;
+    }
+    return data;
+  }
+
+  /** What a reservation taken alone covers beyond what was read, for chunks and array each. */
+  static final long ALONE_STEP = 512 * 1024;
+
+  /**
+   * Makes room for {@code more} bytes, {@code total} read so far ({@code join}: for joining them).
+   * Before any reservation is taken alone ({@code alone} &lt; 0) the lease grows; when the share
+   * refuses, or later when the answer outgrows the reservation, the lease is given back and twice
+   * {@code total} and a step (the join: exactly twice it) is taken alone, waiting for it. Returns
+   * what the reservation alone covers, or -1 while there is none.
+   */
+  private long fit(
+      MemoryLease[] lease,
+      long alone,
+      long more,
+      long total,
+      boolean join,
+      long cap,
+      Duration limit) {
+    if (alone < 0) {
+      try {
+        lease[0].grow(MemoryEstimate.bytes(more));
+        return -1;
+      } catch (com.modcron.node.Overloaded noRoom) {
+        // taken alone below
+      }
+    } else if (2 * total <= alone) {
+      return alone; // the chunks and the array still fit in what it holds
+    }
+    long cover =
+        join
+            ? 2 * total // the join: exactly the chunks and the array
+            : 2 * Math.min(cap, total + ALONE_STEP);
+    lease[0].close();
+    lease[0] = null;
+    long bytes = MemoryEstimate.bytes(cover);
+    lease[0] = simulating ? memory.reserve(bytes) : memory.reserve(bytes, limit);
+    return cover;
+  }
+
+  private static String errorAnswer(HttpResponse<InputStream> response, Secrets s) {
+    try (InputStream in = response.body()) {
+      byte[] b = in.readNBytes(ERROR_ANSWER_BYTES);
+      String text = new String(b, StandardCharsets.UTF_8).strip().replaceAll("\\s+", " ");
+      // Blanked before it is cut, so a cut never splits a secret the client knows.
+      return cut(s.scrub(text), ERROR_ANSWER_CHARS);
+    } catch (IOException e) {
+      return "";
+    }
+  }
+
+  private static String cut(String text, int chars) {
+    if (text.length() <= chars) {
+      return text;
+    }
+    int end = chars;
+    if (Character.isHighSurrogate(text.charAt(end - 1))) {
+      end--;
+    }
+    return text.substring(0, end) + "…";
+  }
+
+  private static Map<String, String> headersOf(HttpResponse<?> response) {
+    Map<String, String> h = new LinkedHashMap<>();
+    response
+        .headers()
+        .map()
+        .forEach((k, v) -> h.put(k.toLowerCase(Locale.ROOT), String.join(", ", v)));
+    return h;
+  }
+
+  private static long contentLength(Map<String, String> h) {
+    String v = h.get("content-length");
+    if (v == null) {
+      return -1;
+    }
+    try {
+      return Long.parseLong(v.strip());
+    } catch (NumberFormatException e) {
+      return -1;
+    }
+  }
+
+  /** Whether the connection was never made, so nothing of the request was sent. */
+  static boolean neverConnected(Throwable e) {
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      if (t instanceof HttpConnectTimeoutException
+          || t instanceof ConnectException
+          || t instanceof UnknownHostException
+          || t instanceof NoRouteToHostException) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** The words of an I/O failure, without the stack of causes. */
+  private static String cause(Throwable e) {
+    String m = e.getMessage();
+    if (m == null || m.isBlank()) {
+      Throwable c = e.getCause();
+      m = c != null && c.getMessage() != null ? c.getMessage() : "";
+    }
+    String kind = e.getClass().getSimpleName();
+    return m.isBlank() ? kind : kind + " (" + m + ")";
+  }
+
+  /** 1, 2, 4, 8 … seconds before the try after {@code attempt}. */
+  static Duration backoff(int attempt) {
+    return Duration.ofSeconds(1L << Math.min(attempt - 1, 6));
+  }
+
+  /** Retry-After in seconds or as an HTTP date; null when absent or not understood. */
+  Duration retryAfter(String value) {
+    if (value == null || value.isBlank()) {
+      return null;
+    }
+    String v = value.strip();
+    if (v.matches("\\d{1,9}")) {
+      return Duration.ofSeconds(Long.parseLong(v));
+    }
+    try {
+      Instant at = ZonedDateTime.parse(v, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
+      Duration d = Duration.between(clock.get(), at);
+      return d.isNegative() ? Duration.ZERO : d;
+    } catch (DateTimeParseException e) {
+      return null;
+    }
+  }
+
+  static String words(Duration d) {
+    long s = d.toSeconds();
+    if (s == 0 && !d.isZero()) {
+      s = 1;
+    }
+    return s < 120 ? s + " s" : Math.round(s / 60.0) + " min";
+  }
+
+  static String megabytes(long bytes) {
+    if (bytes % (1024 * 1024) == 0) {
+      return bytes / (1024 * 1024) + " MB";
+    }
+    return bytes + " bytes";
+  }
+
+  static String statusText(int status) {
+    String reason =
+        switch (status) {
+          case 400 -> "Bad Request";
+          case 401 -> "Unauthorized";
+          case 403 -> "Forbidden";
+          case 404 -> "Not Found";
+          case 405 -> "Method Not Allowed";
+          case 409 -> "Conflict";
+          case 410 -> "Gone";
+          case 413 -> "Content Too Large";
+          case 422 -> "Unprocessable Content";
+          case 429 -> "Too Many Requests";
+          case 500 -> "Internal Server Error";
+          case 501 -> "Not Implemented";
+          case 502 -> "Bad Gateway";
+          case 503 -> "Service Unavailable";
+          case 504 -> "Gateway Timeout";
+          default -> "";
+        };
+    return reason.isEmpty() ? String.valueOf(status) : status + " " + reason;
+  }
+
+  /**
+   * Gives this client's hold on the shared JDK client back (the last one shuts it down), or shuts
+   * its own down at once (calls under way end with an error). Closing twice does nothing.
+   */
+  @Override
+  public void close() {
+    if (!closed.compareAndSet(false, true)) {
+      return;
+    }
+    if (shared != null) {
+      release(shared);
+    } else {
+      client.shutdownNow();
+    }
+  }
+
+  /** Settings of a {@link KitHttp}. */
+  public static final class Builder {
+    private final HttpClient.Builder client;
+    private final BaseAddress base;
+    private String service = "the service";
+    private Duration timeout = DEFAULT_TIMEOUT;
+    private long answerCap = DEFAULT_ANSWER_CAP;
+    private long attachmentCap = DEFAULT_ATTACHMENT_CAP;
+    private int maxTries = MAX_TRIES;
+    private Duration maxWait = MAX_WAIT;
+    private Sleeper sleeper;
+    private final Set<String> secrets = new LinkedHashSet<>();
+    private NodeMemory memory = NodeMemory.UNCOUNTED;
+    private boolean simulating;
+    private Logger log;
+    private Supplier<Instant> clock = Instant::now;
+    private Tokens tokens;
+    private final Map<String, String> headers = new LinkedHashMap<>();
+    private TlsTrust trust; // set by of(...): share the plugin's client for it
+
+    private Builder(HttpClient.Builder client, BaseAddress base) {
+      this.client = client;
+      this.base = base;
+    }
+
+    /** The service's name in words, such as "Telegram", for errors and log lines. */
+    public Builder service(String name) {
+      this.service = name;
+      return this;
+    }
+
+    /** The time limit for an answer (30 s by default); a request may set its own. */
+    public Builder timeout(Duration limit) {
+      this.timeout = limit;
+      return this;
+    }
+
+    /** The most bytes of an answer that are read (10 MB by default). */
+    public Builder answerCap(long bytes) {
+      this.answerCap = bytes;
+      return this;
+    }
+
+    /** The most bytes of an answer asked for as an attachment (50 MB by default). */
+    public Builder attachmentCap(long bytes) {
+      this.attachmentCap = bytes;
+      return this;
+    }
+
+    /** Fewer tries than {@link #MAX_TRIES} (never more): 1 sends each request once. */
+    public Builder maxTries(int tries) {
+      this.maxTries = Math.max(1, Math.min(MAX_TRIES, tries));
+      return this;
+    }
+
+    /** How the client waits between tries: {@code host::sleep}, or a trigger's own wait. */
+    public Builder waits(Sleeper sleeper) {
+      this.sleeper = sleeper;
+      return this;
+    }
+
+    /** A secret value to blank in every text the client writes (a key, a password, a token). */
+    public Builder secret(String value) {
+      if (value != null) {
+        secrets.add(value);
+      }
+      return this;
+    }
+
+    /** The node's working memory ({@code host.memory()}); uncounted by default. */
+    public Builder memory(NodeMemory memory) {
+      this.memory = memory;
+      return this;
+    }
+
+    /**
+     * Whether the node is being simulated: then each call is tried once, and a throttled,
+     * unreachable or busy service is said in words in its error, with what a real run would do.
+     * {@link KitHttp#of} takes it from {@code host.simulating()}; here for the kit's own tests.
+     */
+    Builder simulating(boolean simulating) {
+      this.simulating = simulating;
+      return this;
+    }
+
+    /** Where the client says that it waits before trying again ({@code host.log()}). */
+    public Builder log(Logger log) {
+      this.log = log;
+      return this;
+    }
+
+    /** The clock a Retry-After date is read against ({@code host::now}). */
+    public Builder clock(Supplier<Instant> clock) {
+      this.clock = clock;
+      return this;
+    }
+
+    /**
+     * Signs every call with a bearer token from here, asked for before each try. A 401 to a call
+     * that is safe to repeat asks for a fresh token and tries once more.
+     */
+    public Builder bearer(Tokens tokens) {
+      this.tokens = tokens;
+      return this;
+    }
+
+    /** A header sent with every call. */
+    public Builder header(String name, String value) {
+      headers.put(name, value);
+      return this;
+    }
+
+    /** A header sent with every call whose value is a secret. */
+    public Builder secretHeader(String name, String value) {
+      headers.put(name, value);
+      return secret(value);
+    }
+
+    public KitHttp build() {
+      return new KitHttp(this);
+    }
+  }
+}

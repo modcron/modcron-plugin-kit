@@ -1,0 +1,708 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.modcron.kit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.modcron.kit.StandIn.Reply;
+import com.modcron.node.MemoryLease;
+import com.modcron.node.NodeMemory;
+import com.modcron.node.Overloaded;
+import java.net.ServerSocket;
+import java.net.http.HttpClient;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.JsonNodeFactory;
+
+class KitHttpTest {
+  StandIn service;
+  final List<Duration> waits = new CopyOnWriteArrayList<>();
+  final List<String> lines = new CopyOnWriteArrayList<>();
+
+  @BeforeEach
+  void up() throws Exception {
+    service = new StandIn();
+  }
+
+  @AfterEach
+  void down() {
+    service.close();
+  }
+
+  KitHttp.Builder client() {
+    return KitHttp.builder(HttpClient.newBuilder(), service.base())
+        .service("Example")
+        .waits(waits::add)
+        .log(new Lines(lines));
+  }
+
+  @Test
+  void aGetIsTriedAgainAfter503AndGetsTheAnswer() throws Exception {
+    service.then(Reply.of(503, "busy"), Reply.of(200, "{\"ok\":true}"));
+    try (KitHttp http = client().build();
+        KitAnswer a = http.send(KitRequest.get("/items"))) {
+      assertThat(a.json().path("ok").asBoolean()).isTrue();
+    }
+    assertThat(service.asked()).hasSize(2);
+    assertThat(waits).containsExactly(Duration.ofSeconds(1));
+    assertThat(lines).anyMatch(l -> l.contains("Example answered 503") && l.contains("try 2 of 5"));
+  }
+
+  @Test
+  void aPostIsNeverSentAgainAfterA5xx() {
+    for (int status : new int[] {500, 502, 503, 504}) {
+      service.then(Reply.of(status, "oops"));
+      try (KitHttp http = client().build()) {
+        int before = service.asked().size();
+        assertThatThrownBy(() -> http.send(KitRequest.post("/send")))
+            .isInstanceOfSatisfying(
+                CallFailed.class,
+                e -> {
+                  assertThat(e.kind()).isEqualTo(CallFailed.Kind.UNAVAILABLE);
+                  assertThat(e.mayHaveBeenCarriedOut()).isTrue();
+                  assertThat(e.getMessage()).endsWith(KitHttp.NOT_REPEATED);
+                });
+        assertThat(service.asked()).hasSize(before + 1);
+      }
+    }
+    assertThat(waits).isEmpty();
+  }
+
+  @Test
+  void aPatchIsNeverSentAgainAfterALostConnection() {
+    service.then(Reply.dropped());
+    try (KitHttp http = client().build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.patch("/item/1")))
+          .isInstanceOfSatisfying(
+              CallFailed.class,
+              e -> {
+                assertThat(e.kind()).isEqualTo(CallFailed.Kind.NO_ANSWER);
+                assertThat(e.mayHaveBeenCarriedOut()).isTrue();
+                assertThat(e.getMessage()).contains("may or may not have been carried out");
+              });
+    }
+    assertThat(service.asked()).hasSize(1);
+  }
+
+  @Test
+  void aGetIsTriedAgainAfterALostConnection() throws Exception {
+    service.then(Reply.dropped(), Reply.of(200, "{}"));
+    try (KitHttp http = client().build();
+        KitAnswer a = http.send(KitRequest.get("/items"))) {
+      assertThat(a.status()).isEqualTo(200);
+    }
+    assertThat(service.asked()).hasSize(2);
+  }
+
+  @Test
+  void aPostThatGetsNoAnswerInTimeIsNotSentAgainAndAGetIs() throws Exception {
+    service.then(Reply.silent());
+    try (KitHttp http = client().timeout(Duration.ofMillis(300)).build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.post("/send")))
+          .isInstanceOfSatisfying(
+              CallFailed.class,
+              e -> {
+                assertThat(e.kind()).isEqualTo(CallFailed.Kind.NO_ANSWER);
+                assertThat(e.getMessage()).startsWith("Example did not answer within 1 s");
+                assertThat(e.mayHaveBeenCarriedOut()).isTrue();
+              });
+      assertThat(service.asked()).hasSize(1);
+    }
+    try (StandIn slow = new StandIn()) {
+      slow.then(Reply.silent(), Reply.of(200, "{}"));
+      try (KitHttp http =
+              KitHttp.builder(HttpClient.newBuilder(), slow.base())
+                  .waits(waits::add)
+                  .timeout(Duration.ofMillis(300))
+                  .build();
+          KitAnswer a = http.send(KitRequest.get("/items"))) {
+        assertThat(a.status()).isEqualTo(200);
+      }
+      assertThat(slow.asked()).hasSize(2);
+    }
+  }
+
+  @Test
+  void aPostThatNeverReachedTheServiceIsTriedAgain() throws Exception {
+    int closed;
+    try (ServerSocket s = new ServerSocket(0)) {
+      closed = s.getLocalPort();
+    }
+    try (KitHttp http =
+        KitHttp.builder(HttpClient.newBuilder(), "http://127.0.0.1:" + closed)
+            .service("Example")
+            .waits(waits::add)
+            .build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.post("/send")))
+          .isInstanceOfSatisfying(
+              CallFailed.class,
+              e -> {
+                assertThat(e.kind()).isEqualTo(CallFailed.Kind.UNREACHABLE);
+                assertThat(e.mayHaveBeenCarriedOut()).isFalse();
+                assertThat(e.getMessage())
+                    .startsWith("Could not reach Example")
+                    .contains("nothing was sent");
+              });
+    }
+    assertThat(waits)
+        .containsExactly(
+            Duration.ofSeconds(1),
+            Duration.ofSeconds(2),
+            Duration.ofSeconds(4),
+            Duration.ofSeconds(8));
+  }
+
+  @Test
+  void a429IsTriedAgainForAnyMethodAfterRetryAfter() throws Exception {
+    service.then(Reply.of(429, "slow down", "Retry-After", "3"), Reply.of(201, "{}"));
+    try (KitHttp http = client().build();
+        KitAnswer a = http.send(KitRequest.post("/send"))) {
+      assertThat(a.status()).isEqualTo(201);
+    }
+    assertThat(waits).containsExactly(Duration.ofSeconds(3));
+    assertThat(service.asked()).hasSize(2);
+  }
+
+  @Test
+  void a429AsADateIsReadAgainstTheClock() throws Exception {
+    Instant now = Instant.parse("2026-12-06T10:00:00Z");
+    String date =
+        DateTimeFormatter.RFC_1123_DATE_TIME.format(now.plusSeconds(7).atZone(ZoneOffset.UTC));
+    service.then(Reply.of(429, "", "Retry-After", date), Reply.of(200, "{}"));
+    try (KitHttp http = client().clock(() -> now).build();
+        KitAnswer a = http.send(KitRequest.get("/x"))) {
+      assertThat(a.status()).isEqualTo(200);
+    }
+    assertThat(waits).containsExactly(Duration.ofSeconds(7));
+  }
+
+  @Test
+  void throttlingGivesUpAfterFiveTriesWaitingLongerEachTime() {
+    service.otherwise(Reply.of(429, "slow down"));
+    try (KitHttp http = client().build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/x")))
+          .isInstanceOfSatisfying(
+              CallFailed.class,
+              e -> {
+                assertThat(e.kind()).isEqualTo(CallFailed.Kind.THROTTLED);
+                assertThat(e.getMessage()).contains("after 5 tries");
+              });
+    }
+    assertThat(service.asked()).hasSize(5);
+    assertThat(waits)
+        .containsExactly(
+            Duration.ofSeconds(1),
+            Duration.ofSeconds(2),
+            Duration.ofSeconds(4),
+            Duration.ofSeconds(8));
+  }
+
+  @Test
+  void aWaitLongerThanAMinuteIsNotWaitedButSaid() {
+    service.then(Reply.of(429, "", "Retry-After", "120"));
+    try (KitHttp http = client().build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/x")))
+          .isInstanceOfSatisfying(
+              CallFailed.class,
+              e -> {
+                assertThat(e.kind()).isEqualTo(CallFailed.Kind.THROTTLED);
+                assertThat(e.retryAfter()).isEqualTo(Duration.ofSeconds(120));
+                assertThat(e.getMessage()).contains("asked us to wait 2 min");
+              });
+    }
+    assertThat(waits).isEmpty();
+    assertThat(service.asked()).hasSize(1);
+  }
+
+  @Test
+  void otherErrorsAreNotTriedAgainAndQuoteTheAnswer() {
+    service.then(Reply.of(404, "{\"error\":\"no such chat\"}"), Reply.of(403, "nope"));
+    try (KitHttp http = client().build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/chat/1")))
+          .isInstanceOfSatisfying(
+              CallFailed.class,
+              e -> {
+                assertThat(e.kind()).isEqualTo(CallFailed.Kind.REFUSED);
+                assertThat(e.status()).isEqualTo(404);
+                assertThat(e.getMessage())
+                    .isEqualTo("Example answered 404 Not Found: {\"error\":\"no such chat\"}");
+                assertThat(e.answer()).isEqualTo("{\"error\":\"no such chat\"}");
+              });
+      assertThatThrownBy(() -> http.send(KitRequest.get("/chat/1")))
+          .isInstanceOfSatisfying(
+              CallFailed.class,
+              e -> assertThat(e.kind()).isEqualTo(CallFailed.Kind.SIGN_IN_REFUSED));
+    }
+    assertThat(service.asked()).hasSize(2);
+  }
+
+  @Test
+  void a401AsksForAFreshTokenOnceForASafeCallOnly() throws Exception {
+    List<String> refused = new ArrayList<>();
+    String[] token = {"old-token"};
+    Tokens tokens =
+        new Tokens() {
+          @Override
+          public String token() {
+            return token[0];
+          }
+
+          @Override
+          public void refused(String t) {
+            refused.add(t);
+            token[0] = "new-token";
+          }
+        };
+    service.then(Reply.of(401, ""), Reply.of(200, "{}"), Reply.of(401, ""));
+    try (KitHttp http = client().bearer(tokens).build()) {
+      try (KitAnswer a = http.send(KitRequest.get("/me"))) {
+        assertThat(a.status()).isEqualTo(200);
+      }
+      assertThatThrownBy(() -> http.send(KitRequest.post("/send")))
+          .isInstanceOfSatisfying(
+              CallFailed.class,
+              e -> assertThat(e.kind()).isEqualTo(CallFailed.Kind.SIGN_IN_REFUSED));
+    }
+    assertThat(refused).containsExactly("old-token");
+    assertThat(service.asked().stream().map(a -> a.header("Authorization")))
+        .containsExactly("Bearer old-token", "Bearer new-token", "Bearer new-token");
+  }
+
+  @Test
+  void anAnswerOverTheCapIsAnErrorInWordsWithOrWithoutALength() {
+    service.then(Reply.of(200, "x".repeat(2000)), Reply.chunked(5000));
+    try (KitHttp http = client().answerCap(1000).build()) {
+      for (int i = 0; i < 2; i++) {
+        assertThatThrownBy(() -> http.send(KitRequest.get("/big")))
+            .isInstanceOfSatisfying(
+                CallFailed.class,
+                e -> {
+                  assertThat(e.kind()).isEqualTo(CallFailed.Kind.TOO_LARGE);
+                  assertThat(e.getMessage())
+                      .isEqualTo(
+                          "The answer from Example is larger than 1000 bytes, the most this node"
+                              + " reads");
+                });
+      }
+    }
+    assertThat(service.asked()).hasSize(2);
+  }
+
+  @Test
+  void anAttachmentHasItsOwnCap() throws Exception {
+    service.then(Reply.chunked(300_000), Reply.chunked(300_000));
+    try (KitHttp http = client().answerCap(100_000).attachmentCap(1024 * 1024).build()) {
+      try (KitAnswer a = http.send(KitRequest.get("/file").asAttachment())) {
+        assertThat(a.size()).isEqualTo(300_000);
+      }
+      assertThatThrownBy(() -> http.send(KitRequest.get("/file")))
+          .isInstanceOfSatisfying(
+              CallFailed.class, e -> assertThat(e.kind()).isEqualTo(CallFailed.Kind.TOO_LARGE));
+    }
+  }
+
+  @Test
+  void callsStayUnderTheBaseAddressAndNothingElseIsSent() throws Exception {
+    try (KitHttp http =
+        KitHttp.builder(HttpClient.newBuilder(), service.base() + "/v1/")
+            .waits(waits::add)
+            .build()) {
+      for (String bad :
+          List.of(
+              "/../admin",
+              "/a/%2e%2e/b",
+              "/a/.%2E/b",
+              "/a/..;x/b",
+              "/a%2fb",
+              "/a%5Cb",
+              "/a\\b",
+              "//evil.example/x",
+              "/x#frag",
+              "https://evil.example/v1/x",
+              service.base() + "/v2/x",
+              service.base() + "/v1x",
+              "http://user:pw@127.0.0.1:" + service.port() + "/v1/x",
+              "relative")) {
+        assertThatThrownBy(() -> http.send(KitRequest.get(bad)))
+            .as(bad)
+            .isInstanceOfSatisfying(
+                CallFailed.class,
+                e -> assertThat(e.kind()).isEqualTo(CallFailed.Kind.NOT_ON_SERVICE));
+      }
+      assertThat(service.asked()).isEmpty();
+      try (KitAnswer a =
+          http.send(KitRequest.get(service.base() + "/v1/items?page=2").query("q", "a b/c"))) {
+        assertThat(a.status()).isEqualTo(200);
+      }
+      try (KitAnswer a = http.send(KitRequest.get("/items").query("q", "x&y"))) {
+        assertThat(a.status()).isEqualTo(200);
+      }
+    }
+    assertThat(service.asked().stream().map(a -> a.path() + "?" + a.query()))
+        .containsExactly("/v1/items?page=2&q=a%20b%2Fc", "/v1/items?q=x%26y");
+  }
+
+  @Test
+  void aBaseAddressWithUserInfoIsRefused() {
+    assertThatThrownBy(() -> BaseAddress.of("https://me:secret@api.example.com"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageNotContaining("secret");
+    assertThatThrownBy(() -> BaseAddress.of("ftp://api.example.com"))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(BaseAddress.staysUnder("/send?to=../x")).isTrue();
+    assertThat(BaseAddress.staysUnder("/../x")).isFalse();
+  }
+
+  @Test
+  void secretsAreBlankedInErrorsAnswersAndLogLines() {
+    String token = "123456:AAH-secret-token";
+    service.then(
+        Reply.of(503, "busy"),
+        Reply.of(400, "{\"description\":\"bad token " + token + "\",\"key\":\"api-key-9\"}"));
+    try (KitHttp http =
+        KitHttp.builder(HttpClient.newBuilder(), service.base() + "/bot" + token)
+            .service("Example")
+            .secret(token)
+            .waits(waits::add)
+            .log(new Lines(lines))
+            .build()) {
+      assertThatThrownBy(
+              () -> http.send(KitRequest.get("/getMe").secretHeader("X-Key", "api-key-9")))
+          .isInstanceOfSatisfying(
+              CallFailed.class,
+              e -> {
+                assertThat(e.getMessage())
+                    .doesNotContain(token)
+                    .doesNotContain("api-key-9")
+                    .contains("*****");
+                assertThat(e.answer()).doesNotContain(token).doesNotContain("api-key-9");
+                assertThat(e.getCause()).isNull();
+              });
+      assertThatThrownBy(() -> http.send(KitRequest.get("/../x")))
+          .isInstanceOfSatisfying(
+              CallFailed.class, e -> assertThat(e.getMessage()).doesNotContain(token));
+    }
+    assertThat(lines).isNotEmpty().allMatch(l -> !l.contains(token));
+  }
+
+  @Test
+  void aBasicSignInIsBlankedAsPasswordAndAsItsEncoding() {
+    service.then(Reply.of(400, "echo Basic dXNlcjpzM2NyZXQtcHc= and s3cret-pw"));
+    try (KitHttp http = client().build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/x").basic("user", "s3cret-pw")))
+          .isInstanceOfSatisfying(
+              CallFailed.class,
+              e ->
+                  assertThat(e.getMessage())
+                      .doesNotContain("s3cret-pw")
+                      .doesNotContain("dXNlcjpzM2NyZXQtcHc="));
+    }
+  }
+
+  @Test
+  void simulatedItTriesOnceAndSaysWhatARealRunWouldDo() throws Exception {
+    service.then(Reply.of(429, "", "Retry-After", "30"), Reply.of(503, ""), Reply.of(503, ""));
+    try (KitHttp http = client().simulating(true).build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/x")))
+          .hasMessage(
+              "Example is throttling calls (429 Too Many Requests) and asked us to wait 30 s; a"
+                  + " real run would wait and try again");
+      assertThatThrownBy(() -> http.send(KitRequest.get("/x")))
+          .hasMessage("Example answered 503 Service Unavailable; a real run would try again");
+      assertThatThrownBy(() -> http.send(KitRequest.post("/x")))
+          .hasMessage("Example answered 503 Service Unavailable" + KitHttp.NOT_REPEATED);
+    }
+    int closed;
+    try (ServerSocket s = new ServerSocket(0)) {
+      closed = s.getLocalPort();
+    }
+    try (KitHttp http =
+        KitHttp.builder(HttpClient.newBuilder(), "http://127.0.0.1:" + closed)
+            .service("Example")
+            .simulating(true)
+            .build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/x")))
+          .hasMessageStartingWith("Could not reach Example")
+          .hasMessageEndingWith("(nothing was sent); a real run would try again");
+    }
+    assertThat(service.asked()).hasSize(3);
+    assertThat(waits).isEmpty();
+  }
+
+  @Test
+  void aStopEndsTheWaitBetweenTries() {
+    service.otherwise(Reply.of(503, ""));
+    try (KitHttp http =
+        KitHttp.builder(HttpClient.newBuilder(), service.base())
+            .waits(d -> {
+              throw new InterruptedException("stopping");
+            })
+            .build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/x")))
+          .isInstanceOfSatisfying(
+              CallFailed.class, e -> assertThat(e.kind()).isEqualTo(CallFailed.Kind.STOPPED));
+    }
+    assertThat(Thread.interrupted()).isTrue();
+    assertThat(service.asked()).hasSize(1);
+  }
+
+  @Test
+  void theAnswerIsHeldUnderWorkingMemoryAndGivenBack() throws Exception {
+    Ledger memory = new Ledger();
+    service.then(Reply.of(200, "{\"a\":[1,2,3]}"), Reply.chunked(200_000));
+    try (KitHttp http = client().memory(memory).build()) {
+      try (KitAnswer a = http.send(KitRequest.get("/x"))) {
+        assertThat(memory.held).isEqualTo(13 + 16);
+        a.json();
+        assertThat(memory.held).isEqualTo(13 + 16 + 6 * 13 + 64);
+      }
+      assertThat(memory.held).isZero();
+      try (KitAnswer a = http.send(KitRequest.get("/x"))) {
+        assertThat(memory.held).isGreaterThanOrEqualTo(2 * 200_000L);
+      }
+      assertThat(memory.held).isZero();
+    }
+  }
+
+  @Test
+  void noWorkingMemoryIsARefusalAndTheConnectionIsLetGo() {
+    service.otherwise(Reply.of(200, "{}"));
+    NodeMemory none =
+        new NodeMemory() {
+          @Override
+          public MemoryLease reserve(long bytes) {
+            throw new Overloaded("No working memory now");
+          }
+
+          @Override
+          public MemoryLease reserve(long bytes, Duration wait) {
+            return reserve(bytes);
+          }
+        };
+    try (KitHttp http = client().memory(none).build()) {
+      for (int i = 0; i < 3; i++) {
+        assertThatThrownBy(() -> http.send(KitRequest.get("/x"))).isInstanceOf(Overloaded.class);
+      }
+    }
+    assertThat(service.asked()).hasSize(3);
+  }
+
+  @Test
+  void aJsonBodyIsSentWithItsType() throws Exception {
+    try (KitHttp http = client().header("User-Agent", "kit-test").build();
+        KitAnswer a =
+            http.send(
+                KitRequest.post("/send")
+                    .json(JsonNodeFactory.instance.objectNode().put("text", "hi")))) {
+      assertThat(a.status()).isEqualTo(200);
+    }
+    StandIn.Asked asked = service.asked().getFirst();
+    assertThat(asked.method()).isEqualTo("POST");
+    assertThat(asked.header("Content-Type")).isEqualTo("application/json");
+    assertThat(asked.header("User-Agent")).isEqualTo("kit-test");
+    assertThat(asked.body()).isEqualTo("{\"text\":\"hi\"}");
+  }
+
+  @Test
+  void anAnswerThatIsNotJsonSaysSo() throws Exception {
+    service.then(Reply.of(200, "<html>", "Content-Type", "text/html"));
+    try (KitHttp http = client().build();
+        KitAnswer a = http.send(KitRequest.get("/x"))) {
+      assertThatThrownBy(a::json)
+          .isInstanceOfSatisfying(
+              CallFailed.class, e -> assertThat(e.kind()).isEqualTo(CallFailed.Kind.NOT_JSON))
+          .hasMessage("The answer from Example is not JSON (text/html)");
+    }
+  }
+
+  /**
+   * Working memory with a share, as a server's: a reservation that fits is given, a larger one only
+   * alone (nothing else held); a lease grows only within the share.
+   */
+  static final class Share implements NodeMemory {
+    final long share;
+    long held;
+    long largestAlone;
+    final List<Long> alone = new ArrayList<>();
+    boolean waited;
+
+    Share(long share) {
+      this.share = share;
+    }
+
+    void take(long bytes, boolean fresh) {
+      if (held + bytes <= share) {
+        held += bytes;
+      } else if (fresh && held == 0) {
+        held += bytes;
+        largestAlone = Math.max(largestAlone, bytes);
+        alone.add(bytes);
+      } else {
+        throw new Overloaded("No working memory for " + bytes + " bytes now");
+      }
+    }
+
+    @Override
+    public MemoryLease reserve(long bytes) {
+      take(bytes, true);
+      long[] mine = {bytes};
+      return new MemoryLease() {
+        @Override
+        public long bytes() {
+          return mine[0];
+        }
+
+        @Override
+        public void grow(long more) {
+          take(more, false);
+          mine[0] += more;
+        }
+
+        @Override
+        public com.modcron.node.Attachment attachment(String name, String type, byte[] b) {
+          throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void close() {
+          held -= mine[0];
+          mine[0] = 0;
+        }
+      };
+    }
+
+    @Override
+    public MemoryLease reserve(long bytes, Duration wait) {
+      waited = true;
+      return reserve(bytes);
+    }
+  }
+
+  @Test
+  void anAnswerOfUnknownLengthLargerThanTheShareIsReadUnderReservationsTakenAloneAsItGrows()
+      throws Exception {
+    long size = 3L * 1024 * 1024;
+    Share share = new Share(1024 * 1024);
+    service.then(Reply.chunked(size));
+    try (KitHttp http = client().memory(share).build();
+        KitAnswer a = http.send(KitRequest.get("/big").asAttachment())) {
+      assertThat(a.size()).isEqualTo(size);
+      // never near twice the 50 MB attachment cap: at most twice the answer and a step
+      assertThat(share.alone).hasSizeGreaterThan(1).isSorted();
+      assertThat(share.largestAlone)
+          .isGreaterThanOrEqualTo(2 * size)
+          .isLessThanOrEqualTo(
+              com.modcron.node.MemoryEstimate.bytes(2 * (size + KitHttp.ALONE_STEP)));
+      assertThat(share.waited).isTrue();
+    }
+    assertThat(share.held).isZero();
+  }
+
+  @Test
+  void theJoinTakenAloneIsExactlyTwiceTheAnswer() throws Exception {
+    long size = 3L * 1024 * 1024;
+    Share share = new Share(4L * 1024 * 1024);
+    service.then(Reply.chunked(size));
+    try (KitHttp http = client().memory(share).build();
+        KitAnswer a = http.send(KitRequest.get("/big"))) {
+      assertThat(a.size()).isEqualTo(size);
+      assertThat(share.alone).containsExactly(com.modcron.node.MemoryEstimate.bytes(2 * size));
+    }
+    assertThat(share.held).isZero();
+  }
+
+  @Test
+  void aSimulatedCallDoesNotWaitForWorkingMemory() throws Exception {
+    Share share = new Share(4L * 1024 * 1024);
+    service.then(Reply.chunked(3L * 1024 * 1024));
+    try (KitHttp http =
+            client().memory(share).answerCap(4L * 1024 * 1024).simulating(true).build();
+        KitAnswer a = http.send(KitRequest.get("/big"))) {
+      assertThat(a.size()).isEqualTo(3L * 1024 * 1024);
+      assertThat(share.waited).isFalse();
+    }
+  }
+
+  @Test
+  void anAnswerOfUnknownLengthThatCannotBeJoinedNowIsOverloadedAndHoldsNothing() {
+    long size = 3L * 1024 * 1024;
+    Share share = new Share(4L * 1024 * 1024);
+    MemoryLease other = share.reserve(64 * 1024); // another node holds a little
+    service.then(Reply.chunked(size));
+    try (KitHttp http = client().memory(share).build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/big"))).isInstanceOf(Overloaded.class);
+    }
+    assertThat(share.held).isEqualTo(64 * 1024);
+    other.close();
+  }
+
+  /** Working memory that counts what is held. */
+  static final class Ledger implements NodeMemory {
+    long held;
+
+    @Override
+    public MemoryLease reserve(long bytes) {
+      held += bytes;
+      long[] mine = {bytes};
+      return new MemoryLease() {
+        @Override
+        public long bytes() {
+          return mine[0];
+        }
+
+        @Override
+        public void grow(long more) {
+          mine[0] += more;
+          held += more;
+        }
+
+        @Override
+        public com.modcron.node.Attachment attachment(String name, String type, byte[] b) {
+          throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void close() {
+          held -= mine[0];
+          mine[0] = 0;
+        }
+      };
+    }
+
+    @Override
+    public MemoryLease reserve(long bytes, Duration wait) {
+      return reserve(bytes);
+    }
+  }
+
+  /** A node log that keeps its lines. */
+  record Lines(List<String> lines) implements com.modcron.node.Logger {
+    @Override
+    public void debug(String m) {
+      lines.add(m);
+    }
+
+    @Override
+    public void info(String m) {
+      lines.add(m);
+    }
+
+    @Override
+    public void warn(String m) {
+      lines.add(m);
+    }
+
+    @Override
+    public void error(String m, Throwable t) {
+      lines.add(m);
+    }
+  }
+}

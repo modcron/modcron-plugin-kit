@@ -1,0 +1,39 @@
+# Glossary
+
+The words this library uses in its code, errors and docs. Modcron's own words (node, trigger, flow, service, alarm,
+context, working memory) mean what the Modcron Node API says they mean.
+
+**Answer** — What a service sends back to a call: a status, headers and a body. _Avoid_: response (except for the JDK's
+own `HttpResponse`).
+
+**Answer cap** — The most bytes of an answer a client reads: 10 MB by default, 50 MB for an answer asked for as an
+attachment (the attachment cap). A larger answer is an error in words, never an out-of-memory. _Avoid_: limit, max size.
+
+**Base address** — The address of a service's API, such as `https://api.example.com/v1`. Every call stays under it:
+same scheme, host and port, a path under its path, no `..` or encoded slash, no user info. _Avoid_: base URL, endpoint.
+
+**Call** — One request to a service with all its tries. _Avoid_: request (for the whole), hit.
+
+**Flow busy** — The engine refused a trigger's emit because the flow is backed up (`Overloaded`). An inbound trigger
+tells its caller with 503 and `Retry-After` (or WebSocket 1013), code `flow-busy`, naming no node.
+
+**House rules** — The rules every Modcron plugin keeps for HTTP calls: no resend once sent, throttling, answer caps,
+paths under the base address, secrets blanked, waits a stop ends.
+
+**No resend once sent** — A call that is not safe to repeat (POST, PATCH) is never sent again once it may have reached
+the service. It is sent again only when it provably never arrived, or the service said it did nothing (429). Its error
+says it may or may not have been carried out. _Avoid_: idempotent retry (in prose).
+
+**Safe to repeat** — Sending it twice has the effect of sending it once: GET, HEAD, PUT, DELETE and OPTIONS.
+
+**Shared client** — The one JDK HTTP client per trust (checking the server's certificate, or not) that every client
+a plugin makes with `KitHttp.of` uses. Each holds it until closed; the last to close shuts it down.
+
+**Simulated** — A node run on one message to show what it would do, with nothing delivered onward (Modcron's
+simulate, the UI's preview; `host.simulating()`). A simulated node's client tries each call once, never waits, and says
+in words what a real run would do; it never does more than a real run. _Avoid_: test run, dry run.
+
+**Throttled** — The service answered 429: slow down. It did nothing, so any call is tried again after the time it asks
+for (Retry-After), at most 60 s a wait and 5 tries.
+
+**Try** — One sending of a call. A call has at most 5 tries. _Avoid_: attempt (in prose), retry count.

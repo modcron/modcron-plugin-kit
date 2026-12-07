@@ -3,9 +3,10 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.modcron</groupId>
-  <artifactId>modcron-plugin-kit</artifactId>
+  <artifactId>modcron-plugin-kit-parent</artifactId>
   <version>0.1.0-SNAPSHOT</version>
-  <name>Modcron plugin kit</name>
+  <packaging>pom</packaging>
+  <name>Modcron plugin kit (parent)</name>
   <description>House rules for HTTP calls, a polling-trigger skeleton and a test kit for Modcron plugins.</description>
   <url>https://github.com/modcron/modcron-plugin-kit</url>
   <licenses>
@@ -16,62 +17,76 @@
     </license>
   </licenses>
 
+  <modules>
+    <module>kit</module>
+  </modules>
+
   <properties>
     <maven.compiler.release>26</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <!-- The Node API version this library is compiled against; the server provides it at run time. -->
+    <!-- The Modcron build (Maven version) whose Node API this library is compiled against; the server provides it at
+         run time. The kit needs Node API 0.5 or newer (host.httpClient(TlsTrust), host.simulating()). -->
     <modcron.version>0.3.0-SNAPSHOT</modcron.version>
     <jackson.version>3.3.0</jackson.version>
+    <!-- Proxy sign-in on a tunnel: tests build clients before any harness may have cleared it. -->
+    <kit.test.argLine>-Djdk.http.auth.tunneling.disabledSchemes=none</kit.test.argLine>
   </properties>
 
-  <dependencies>
-    <dependency>
-      <groupId>com.modcron</groupId>
-      <artifactId>modcron-node-api</artifactId>
-      <version>${modcron.version}</version>
-      <scope>provided</scope>
-    </dependency>
-    <dependency>
-      <groupId>tools.jackson.core</groupId>
-      <artifactId>jackson-databind</artifactId>
-      <version>${jackson.version}</version>
-      <scope>provided</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.junit.jupiter</groupId>
-      <artifactId>junit-jupiter</artifactId>
-      <version>6.1.3</version>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.assertj</groupId>
-      <artifactId>assertj-core</artifactId>
-      <version>3.27.7</version>
-      <scope>test</scope>
-    </dependency>
-  </dependencies>
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>com.modcron</groupId>
+        <artifactId>modcron-node-api</artifactId>
+        <version>${modcron.version}</version>
+        <scope>provided</scope>
+      </dependency>
+      <dependency>
+        <groupId>com.modcron</groupId>
+        <artifactId>modcron-node-testing</artifactId>
+        <version>${modcron.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>tools.jackson.core</groupId>
+        <artifactId>jackson-databind</artifactId>
+        <version>${jackson.version}</version>
+        <scope>provided</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.junit.jupiter</groupId>
+        <artifactId>junit-jupiter</artifactId>
+        <version>6.1.3</version>
+        <scope>test</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.assertj</groupId>
+        <artifactId>assertj-core</artifactId>
+        <version>3.27.7</version>
+        <scope>test</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
 
   <build>
-    <resources>
-      <resource><directory>src/main/resources</directory></resource>
-      <!-- the licence travels in the jar -->
-      <resource><directory>${project.basedir}</directory><targetPath>META-INF</targetPath><includes><include>LICENSE</include><include>NOTICE</include></includes></resource>
-    </resources>
-    <plugins>
-      <plugin>
-        <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-compiler-plugin</artifactId>
-        <version>3.16.0</version>
-        <configuration>
-          <release>26</release>
-          <parameters>true</parameters>
-        </configuration>
-      </plugin>
-      <plugin>
-        <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-surefire-plugin</artifactId>
-        <version>3.6.1</version>
-      </plugin>
-    </plugins>
+    <pluginManagement>
+      <plugins>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-compiler-plugin</artifactId>
+          <version>3.16.0</version>
+          <configuration>
+            <release>26</release>
+            <parameters>true</parameters>
+          </configuration>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-surefire-plugin</artifactId>
+          <version>3.6.1</version>
+          <configuration>
+            <argLine>${kit.test.argLine}</argLine>
+          </configuration>
+        </plugin>
+      </plugins>
+    </pluginManagement>
   </build>
 </project>
