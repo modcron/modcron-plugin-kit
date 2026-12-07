@@ -435,7 +435,7 @@ public final class KitHttp implements AutoCloseable {
         if (length > cap) {
           throw tooLarge(s, cap, r.attachment, status);
         }
-        lease[0] = memory.reserve(MemoryEstimate.bytes(length >= 0 ? length : CHUNK));
+        lease[0] = first(length, limit);
         byte[] body = read(in, length, cap, lease, s, r.attachment, status, limit);
         KitAnswer a = new KitAnswer(status, h, body, lease[0], service);
         lease[0] = null;
@@ -714,6 +714,26 @@ public final class KitHttp implements AutoCloseable {
       at += c.length;
     }
     return data;
+  }
+
+  /**
+   * The first reservation for an answer: its length when it says one, else a chunk. When the share
+   * has no room now, a known length waits for it up to the call's time limit (a simulated call does
+   * not wait), as an answer of unknown length waits for its reservation taken alone: an answer
+   * larger than the share is given alone once nothing else is held, so a large download is not
+   * refused only because another node held a few KiB at that moment. Refused after the wait, it is
+   * {@code Overloaded}, in the server's words.
+   */
+  private MemoryLease first(long length, Duration limit) {
+    long bytes = MemoryEstimate.bytes(length >= 0 ? length : CHUNK);
+    try {
+      return memory.reserve(bytes);
+    } catch (com.modcron.node.Overloaded noRoomNow) {
+      if (length < 0 || simulating) {
+        throw noRoomNow;
+      }
+      return memory.reserve(bytes, limit);
+    }
   }
 
   /** What a reservation taken alone covers beyond what was read, for chunks and array each. */
