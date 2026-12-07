@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.modcron.kit.testing;
+
+import com.modcron.engine.Engine;
+import com.modcron.engine.configuration.Connection;
+import com.modcron.engine.configuration.Flow;
+import com.modcron.engine.configuration.Node;
+import com.modcron.node.Attachment;
+import com.modcron.node.Field;
+import com.modcron.node.Message;
+import com.modcron.node.NodeHost;
+import com.modcron.node.NodeType;
+import com.modcron.node.Outputs;
+import com.modcron.node.ProcessNode;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * A real engine with working memory sized as a server sizes it for this JVM's heap, for a plugin's
+ * limit tests: {@code NodeHarness} counts no working memory, so a node that reserves before it
+ * reads is never refused there, and a test of it at the smallest heap proves nothing. Here a
+ * reservation is refused as on a server ({@code Overloaded}), so the test shows what the node does
+ * then. Run it in a JVM of its own with {@link SmallHeap}.
+ *
+ * <p>As a server: the collector's headroom is a quarter of the heap (at least 32 MiB), and half of
+ * it is working memory: 16 MiB at a 128 MB heap. Everything the nodes send to the sink is noted
+ * (payload and attachment sizes) and let go, so the test holds no bodies.
+ *
+ * <pre>{@code
+ * try (SmallServer server = SmallServer.start(MyIn.class)) {
+ *   server.node("a", "my-in", Map.of("base", fake.base())).toSink("a", "out");
+ *   server.node("b", "my-in", Map.of("base", fake.base())).toSink("b", "out");
+ *   server.deploy();                                    // both start, and poll, at once
+ *   server.awaitArrived(6, Duration.ofSeconds(120));
+ *   ... server.arrived() ...
+ * }
+ * }</pre>
+ */
+public final class SmallServer implements AutoCloseable {
+  /** What reached the sink: the payload and the size of each attachment, by name. */
+  public record Arrived(JsonNode payload, Map<String, Long> attachments) {}
+
+  /** The sink every node can be wired to: notes what it gets and keeps nothing else. */
+  @NodeType(id = "kit-small-server-sink", name = "Sink", category = "general")
+  public static final class Sink implements ProcessNode<Sink.Config> {
+    public record Config(@Field String key) {}
+
+    static final Map<String, List<Arrived>> ARRIVED = new ConcurrentHashMap<>();
+
+    @Override
+    public Outputs onMessage(Message in, NodeHost<Config> host) {
+      Map<String, Long> sizes = new LinkedHashMap<>();
+      for (Map.Entry<String, Attachment> a : in.attachments().entrySet()) {
+        sizes.put(a.getKey(), a.getValue().size());
+      }
+      List<Arrived> to = ARRIVED.get(host.config().key());
+      if (to != null) {
+        to.add(new Arrived(in.payload(), Map.copyOf(sizes)));
+      }
+      return Outputs.none();
+    }
+  }
+
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+  private static final String SINK_ID = "kit-sink";
+  private static final long MIN_HEADROOM = 32L << 20;
+
+  private final Engine engine;
+  private final long workBytes;
+  private final String key = UUID.randomUUID().toString();
+  private final List<Arrived> arrived = new CopyOnWriteArrayList<>();
+  private final List<Node> nodes = new ArrayList<>();
+  private final List<Connection> wires = new ArrayList<>();
+
+  private SmallServer(Class<?>... nodeTypes) {
+    long headroom = Math.max(MIN_HEADROOM, Runtime.getRuntime().maxMemory() / 4);
+    this.workBytes = headroom / 2;
+    List<Class<?>> types = new ArrayList<>(List.of(nodeTypes));
+    types.add(Sink.class);
+    Sink.ARRIVED.put(key, arrived);
+    try {
+      engine =
+          Engine.builder()
+              .classPathNodeTypes(false)
+              .nodeTypes(types.toArray(Class<?>[]::new))
+              .workBytes(workBytes, headroom - workBytes)
+              .build();
+      engine.start();
+    } catch (RuntimeException | Error e) {
+      Sink.ARRIVED.remove(key);
+      throw e;
+    }
+    nodes.add(node(SINK_ID, "kit-small-server-sink", Map.of("key", key), JSON));
+  }
+
+  /** Starts an engine with these node types (and service types) and the sink. */
+  public static SmallServer start(Class<?>... nodeTypes) {
+    return new SmallServer(nodeTypes);
+  }
+
+  /** The working memory nodes may reserve: as a server at this heap. */
+  public long workBytes() {
+    return workBytes;
+  }
+
+  /** The engine, for anything else a test needs. */
+  public Engine engine() {
+    return engine;
+  }
+
+  /** Adds a node of this type and config to the flow. */
+  public SmallServer node(String id, String type, Map<String, ?> config) {
+    nodes.add(node(id, type, config, JSON));
+    return this;
+  }
+
+  /** Wires an output of one node to another. */
+  public SmallServer wire(String from, String output, String to) {
+    wires.add(
+        new Connection(
+            from + "-" + output + "-" + to,
+            new Connection.From(from, output),
+            new Connection.To(to)));
+    return this;
+  }
+
+  /** Wires an output of a node to the sink. */
+  public SmallServer toSink(String from, String output) {
+    return wire(from, output, SINK_ID);
+  }
+
+  /** Puts the flow in the configuration and deploys it: every node starts at once. */
+  public void deploy() {
+    engine
+        .configure()
+        .putFlow(new Flow("kit-small", "default", "kit-small", "", nodes, wires, List.of()));
+    engine.configure().deploy("test");
+  }
+
+  /** What has reached the sink so far, in order. */
+  public List<Arrived> arrived() {
+    return List.copyOf(arrived);
+  }
+
+  /** Waits until this many have reached the sink; false if the time ran out first. */
+  public boolean awaitArrived(int count, Duration limit) throws InterruptedException {
+    long end = System.nanoTime() + limit.toNanos();
+    while (arrived.size() < count) {
+      if (System.nanoTime() > end) {
+        return false;
+      }
+      Thread.sleep(50);
+    }
+    return true;
+  }
+
+  private static Node node(String id, String type, Map<String, ?> config, JsonMapper json) {
+    return new Node(id, null, id, type, json.valueToTree(config), null, null);
+  }
+
+  /** Stops the engine. */
+  @Override
+  public void close() {
+    try {
+      engine.close();
+    } finally {
+      Sink.ARRIVED.remove(key);
+    }
+  }
+}

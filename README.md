@@ -1,12 +1,169 @@
 # modcron-plugin-kit
 
-A small Java library that Modcron plugins shade into their own jar: house rules for HTTP calls, a skeleton for polling triggers, and a test kit. It is not part of the Modcron Node API and has its own version.
+A small Java library for people writing [Modcron](https://github.com/modcron) plugins. You shade it into your plugin's jar. It gives you three things that every plugin talking to a web service needs, so you don't have to write them again:
 
-**Status: just started.** There is no code yet. The design is being written; this README will say what the library offers once it does.
+- **`KitHttp`**: an HTTP client for one service that keeps Modcron's *house rules* (below).
+- **`PollingTrigger`**: the skeleton of a trigger that asks a service for what is new, again and again, without losing or repeating an item.
+- **`modcron-plugin-kit-testing`**: a stand-in service (`FakeService`), a ready-made test matrix for pollers (`PollerMatrix`) and a small-heap test helper (`SmallHeap`), for your tests.
+
+It is not part of the Modcron Node API and has its own version. It depends only on the JDK, the Node API and Jackson, and the server provides the last two. The words it uses are in [GLOSSARY.md](GLOSSARY.md).
+
+**Needs Node API 0.5 or newer** (`host.httpClient(TlsTrust)` and `host.simulating()`).
+
+## Add it to your plugin
+
+```xml
+<dependency>
+  <groupId>com.modcron</groupId>
+  <artifactId>modcron-plugin-kit</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+</dependency>
+<dependency>
+  <groupId>com.modcron</groupId>
+  <artifactId>modcron-plugin-kit-testing</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+  <scope>test</scope>
+</dependency>
+```
+
+**Shade and relocate it** into your jar, so two plugins built on different versions of the kit never share its classes:
+
+```xml
+<plugin>
+  <groupId>org.apache.maven.plugins</groupId>
+  <artifactId>maven-shade-plugin</artifactId>
+  <configuration>
+    <artifactSet><includes><include>com.modcron:modcron-plugin-kit</include></includes></artifactSet>
+    <relocations>
+      <relocation><pattern>com.modcron.kit</pattern><shadedPattern>com.example.myplugin.kit</shadedPattern></relocation>
+    </relocations>
+  </configuration>
+  <executions><execution><phase>package</phase><goals><goal>shade</goal></goals></execution></executions>
+</plugin>
+```
+
+Relocate it under your plugin's own package (the first two parts of your node types' package, such as `com.example`), so the server reads the kit's classes as yours.
+
+## The house rules (`KitHttp`)
+
+| Rule | What the client does |
+|---|---|
+| **No resend once sent** | A POST or PATCH is never sent again once it may have reached the service. After a timeout, a lost connection or a 5xx, its error ends "the request may or may not have been carried out (not repeated, as it is not safe to repeat)". GET, HEAD, PUT, DELETE and OPTIONS are tried again after 502, 503, 504, a timeout or a lost connection. Anything is tried again when the connection was never made. |
+| **Throttling** | A 429 is tried again for any method (the service did nothing), after `Retry-After` or 1, 2, 4 … s; at most 60 s a wait and 5 tries in all. A longer wait asked for is not waited: the error says how long (`CallFailed.retryAfter()`). |
+| **Answer caps** | An answer is read up to 10 MB (50 MB when asked for as an attachment), counted in the node's working memory as it is read. A larger one is an error in words, never an out-of-memory. |
+| **Paths** | Every call stays under the service's base address: same scheme, host and port, no `..`, no encoded slash, no user info. A redirect is not followed. |
+| **Secrets** | Keys, passwords and tokens you give it are blanked in every error, log line and error answer it writes. |
+| **Waits** | Go through the waits you give it (`host::sleep`, or a trigger's own), so a stop ends them at once. |
+| **Simulated** | When the node is simulated (the UI's preview, `host.simulating()`), each call is tried once and never waits; the error says what a real run would do ("… asked us to wait 30 s; a real run would wait and try again"). |
+| **The server's proxy and trust** | It is built from `host.httpClient(…)`, so it goes through the server's outbound proxy, signs in to it, and trusts what the server trusts. |
+
+Every failure is a `CallFailed` (a `NodeError`) whose `kind()` says what happened: `UNREACHABLE`, `NO_ANSWER`, `THROTTLED`, `UNAVAILABLE` (5xx), `SIGN_IN_REFUSED` (401, 403), `REFUSED` (other 4xx), `TOO_LARGE`, `NOT_JSON`, `NOT_ON_SERVICE` or `STOPPED`. `kind().outage()` is true for the first four. `mayHaveBeenCarriedOut()` is true when a call that is not safe to repeat may have reached the service.
+
+### In a processing node
+
+```java
+@Override
+public Outputs onMessage(Message in, NodeHost<Config> host) throws NodeError {
+  try (KitHttp http = KitHttp.of(host, "https://api.example.com/v1")
+          .service("Example")                       // its name in errors and log lines
+          .secretHeader("X-Api-Key", host.secret(host.config().keySecret()))
+          .build();
+      KitAnswer a = http.send(KitRequest.post("/messages").json(in.payload()))) {
+    return Outputs.to("out", in.withPayload(a.json()));
+  }
+}
+```
+
+`KitHttp.of(host, base)` takes the node's working memory, log, clock, waits and "simulated" from the host. `KitHttp.of(host, base, TlsTrust.UNVERIFIED)` gives a client that does not check the server's certificate, only to a node whose type says `skipsTlsChecks` for its config.
+
+**Close the client** (try-with-resources, or in `stop`). Clients made with `KitHttp.of` share one JDK client per trust with every other one in your plugin: one selector thread and one connection pool, so nodes calling the same service reuse connections. The last client to close shuts it down, so no thread of it keeps your plugin's classes alive after the plugin is replaced. The shared client is made from the host's builder when the first client of its trust is built: a change to the server's outbound proxy reaches it once every client of that trust has closed (the nodes stopped or redeployed), and two engines in one JVM (tests with two harnesses open at once) share it.
+
+**Close the answer** too: its body is held in the node's working memory until then. `a.json()` parses it (growing the working memory first), `a.bytes()` and `a.text()` give it as it came, and `a.attachTo(message, name)` or `a.attachment(name)` makes it an attachment without a copy: the way to pass on a large file.
+
+Signing in with OAuth: `.bearer(Tokens.of(host, serviceName))` signs every try with the server's current token; a 401 to a call that is safe to repeat asks for a fresh one and tries once more.
+
+### Inbound triggers: `FlowBusy`
+
+A webhook or WebSocket trigger whose emit the engine refuses because the flow is backed up (`Overloaded`) tells its caller to come back, as HTTP In and WebSocket In do: `reply.send(busy.answer(host.log(), e))` answers 503 with `Retry-After: 5` and the code `flow-busy`, naming no node; `busy.close(host.log(), e, connection)` closes a WebSocket with 1013. Keep one `FlowBusy` per node instance.
+
+## Polling triggers (`PollingTrigger`)
+
+You write one look at the service; the kit does the rest.
+
+```java
+@NodeType(id = "example-in", name = "Example In", category = "triggers")
+public class ExampleIn extends PollingTrigger<ExampleIn.Config> {
+  public record Config(@Field String base, @Field(defaultValue = "60") Integer pollSeconds,
+                       @Field(kind = FieldKind.SERVICE, serviceType = "example-account") String account) {}
+
+  private KitHttp http;
+
+  @Override protected Duration interval(Config c) { return Duration.ofSeconds(c.pollSeconds()); }
+  @Override protected String serviceName(Config c) { return "Example"; }
+
+  @Override protected void started(TriggerHost<Config> host) {
+    http = KitHttp.of(host, host.config().base()).service("Example")
+        .waits(waits())                                   // a trigger's waits, which a stop ends
+        .bearer(Tokens.of(host, host.config().account()))
+        .build();
+  }
+
+  @Override protected void stopping(TriggerHost<Config> host) { if (http != null) http.close(); }
+
+  @Override protected Page poll(Poll<Config> poll) throws Exception {
+    long after = poll.firstRun() ? 0 : poll.place().asLong();
+    try (KitAnswer a = http.send(KitRequest.get("/updates").query("after", "" + after))) {
+      JsonNode body = a.json();
+      List<Page.Item> items = new ArrayList<>();
+      for (JsonNode u : body.path("items")) items.add(Page.Item.of(u.path("id").asString(), u));
+      return new Page(items, body.path("next"), body.path("more").asBoolean());
+    }
+  }
+}
+```
+
+What the kit does for you:
+
+- **The saved place** (cursor, token, offset) is kept in node context under `kit.place` and written only after every item of its page was sent. An item sent whose place could not be saved yet (the trigger was disabled part-way, the flow was busy, context was full) is remembered by its key and not sent again. An older version's place is taken over through `upgradePlace`.
+- **Three kinds of trouble, told apart:** an *outage* (unreachable, throttling, 5xx) raises the alarm and keeps trying with a growing wait (at most 15 min), and never fails; a *refused sign-in* (401, 403, needs signing in) raises the alarm at once and fails the trigger after 5 polls in a row; a trigger *stuck* (the same error at the same place) fails after 5 in a row. A *busy* server (no working memory, the flow backed up, context full) raises the alarm and tries again next poll, counting nothing. Override `trouble(e)` to sort a failure of your own.
+- **Alarms** clear on the next poll that works. **Waits** grow 2, 4, 8 … s with jitter, never shorter than what the service asked for.
+- **Disabled and stopped:** a stop ends a poll's waits at once and the poll between two pages. **Triggered by hand:** one poll now, under the same lock as the scheduled ones.
+- **A large body** goes on as an attachment: `Page.Item.of(id, payload).with(answer.attachment("file.pdf"))`.
+
+## Testing (`modcron-plugin-kit-testing`)
+
+- **`FakeService`**: a stand-in HTTP service on 127.0.0.1. Script answers per method and path (`on`, `override`), read what it got (`seen`, `trail`), hold an answer back on a clock you move (`Answer.after`), drop the connection (`dropped`), never answer (`silent`), or send a body of any size without holding it (`generated`, with or without its length). `proxy()` and `baseThroughProxy(host)` pair it with the Node API's `TestProxy`, so a test proves the calls go through the server's proxy.
+- **`PollerMatrix`**: the outage, sign-in, stuck, disabled, first-run and upgrade cases (14 rows) against your `PollingTrigger`, in a real engine. Each row breaks the poll call while a new item waits, moves the clock, mends it, and checks the alarm, the crashes and that the item was sent exactly once.
+
+  ```java
+  PollerMatrix.of(ExampleIn.class)
+      .harness(fake -> NodeHarness.of(TestExampleIn.class)     // waits() that does not wait
+          .config(Map.of("base", fake.base(), "account", "acc"))
+          .service("acc", new ExampleAccount("id")).accessToken("acc", "tok"))
+      .script(fake -> fake.on("GET", "/updates", feed::answer))
+      .pollCall("GET", "/updates")
+      .newItem(fake -> feed.add())
+      .account("acc")
+      .run();                                                   // throws naming every failed row
+  ```
+
+- **`SmallHeap`** and **`SmallServer`**, for limit tests: `SmallHeap` runs a `main` of yours in a JVM of its own at `-Xmx128m`, the smallest server Modcron is made for, and tells you whether it ran out of memory. In that `main`, `SmallServer` is a real engine whose working memory is sized as a server sizes it for the heap (16 MiB at 128 MB): `NodeHarness` counts no working memory, so a node is never refused there, and a limit test in it proves little. Add your nodes, wire them to its sink (which notes each message's payload and attachment sizes and keeps nothing else), deploy, and wait for what arrives. The kit's own `SmallHeapTest` runs two pollers reading answers at the 10 MB cap at once this way and checks that every item arrives whole.
+
+  ```java
+  try (SmallServer server = SmallServer.start(MyIn.class)) {
+    server.node("a", "my-in", Map.of("base", fake.base())).toSink("a", "out");
+    server.node("b", "my-in", Map.of("base", fake.base())).toSink("b", "out");
+    server.deploy();                                         // both start, and poll, at once
+    server.awaitArrived(6, Duration.ofSeconds(120));
+    System.exit(server.arrived().size() == 6 ? 0 : 1);
+  }
+  ```
+
+- `NodeHarness.Builder.simulating(true)` (Node API) makes `host.simulating()` true, so you can test what your node does when simulated.
 
 ## Build
 
-Needs Java 26 or newer and Maven. **This repository cannot be built from outside yet:** it compiles against the Modcron Node API (`com.modcron:modcron-node-api`), which is not public yet. The Node API will be published as its own public repository.
+Needs Java 26 or newer and Maven: `mvn verify`. **This repository cannot be built from outside yet:** it compiles against the Modcron Node API (`com.modcron:modcron-node-api`), which is not public yet. The Node API will be published as its own public repository.
 
 ## Licence
 

@@ -1,0 +1,511 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.modcron.kit.testing;
+
+import com.modcron.engine.NodeReport;
+import com.modcron.kit.KitHttp;
+import com.modcron.kit.PollingTrigger;
+import com.modcron.kit.testing.FakeService.Answer;
+import com.modcron.kit.testing.FakeService.Seen;
+import com.modcron.node.Message;
+import com.modcron.node.NodeStatus;
+import com.modcron.testing.NodeHarness;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.Consumer;
+import java.util.function.Function;
+
+/**
+ * The outage, sign-in, stuck and upgrade matrix, to run against any {@link PollingTrigger} in a
+ * real engine ({@code NodeHarness}) and a {@link FakeService}. For each case it breaks the
+ * trigger's poll call (or its token, or disables it) while a new item waits, moves the clock seven
+ * intervals on, mends it, moves the clock past any wait, and checks what the trigger showed and
+ * that the item was sent exactly once:
+ *
+ * <ul>
+ *   <li><b>Outage</b> (429, 500, 503, a dropped connection, the token's provider unreachable):
+ *       enabled throughout, no crash, the alarm raised; afterwards the alarm is over and the item
+ *       sent.
+ *   <li><b>Refused sign-in</b> (401, 403, needs signing in): the alarm at once, one crash after
+ *       five polls in a row; afterwards enabled, the alarm over, the item sent.
+ *   <li><b>Stuck</b> (400, an answer over the cap, an answer that is not JSON): no alarm, one crash
+ *       after five; afterwards the item sent.
+ *   <li><b>Disabled</b> while the item arrives: nothing sent; after the enable, the item.
+ *   <li><b>First run in an outage</b>: alarm, no crash; afterwards it starts.
+ *   <li><b>Upgrade</b>: a restart between two items (a server upgrade, a deploy) sends each once.
+ * </ul>
+ *
+ * <pre>{@code
+ * PollerMatrix.of(MyIn.class)
+ *     .harness(fake -> NodeHarness.of(TestMyIn.class)
+ *         .config(Map.of("base", fake.base(), "account", "acc"))
+ *         .service("acc", new MyAccount("id")).accessToken("acc", "tok"))
+ *     .script(fake -> fake.on("GET", "/updates", seen -> myFeed.answer(seen)))
+ *     .pollCall("GET", "/updates")
+ *     .newItem(fake -> myFeed.add("new1"))
+ *     .itemId(m -> m.payload().path("id").asString())
+ *     .account("acc")
+ *     .run();
+ * }</pre>
+ *
+ * <p>Give it a test subclass of the trigger whose {@code waits()} does not wait (the harness's
+ * clock stands still while a call waits in real time), and a {@link #newItem} that makes the same
+ * item appear in a fresh fake each case. The cases run one after the other; {@link #run} throws an
+ * {@link AssertionError} naming every row that failed, with the whole table.
+ */
+public final class PollerMatrix {
+
+  /** What a case must show. */
+  public enum Expect {
+    OUTAGE,
+    SIGN_IN,
+    STUCK,
+    DISABLED,
+    FIRST_RUN_OUTAGE,
+    UPGRADE
+  }
+
+  /** One case: its name, what it must show, and how it breaks the trigger. */
+  public record Case(String name, Expect expect, Breakage breakage) {}
+
+  /** How a case breaks the trigger while it runs, and mends it. */
+  public interface Breakage {
+    void breakIt(FakeService fake, NodeHarness h, PollerMatrix m);
+
+    default void mend(FakeService fake, NodeHarness h, PollerMatrix m) {
+      fake.clearOverrides();
+    }
+
+    /** Broken from the start (the first run), not after it. */
+    default boolean fromTheStart() {
+      return false;
+    }
+  }
+
+  /** One row of the result. */
+  public record Row(
+      Case c,
+      NodeStatus statusDuring,
+      long crashesDuring,
+      boolean alarmDuring,
+      int sentDuring,
+      NodeStatus statusAfter,
+      boolean alarmAfter,
+      List<String> sent,
+      String problem) {
+    public String line() {
+      return String.format(
+          "%-36s %-16s | during: %s crashes=%d alarm=%s sent=%d | after: %s alarm=%s sent=%s%s",
+          c.name(),
+          c.expect(),
+          statusDuring,
+          crashesDuring,
+          alarmDuring,
+          sentDuring,
+          statusAfter,
+          alarmAfter,
+          sent,
+          problem == null ? "" : "  <-- " + problem);
+    }
+  }
+
+  private final Class<?> type;
+  private Function<FakeService, NodeHarness.Builder> harness;
+  private Consumer<FakeService> script = f -> {};
+  private String pollMethod;
+  private String pollPath;
+  private Function<FakeService, String> newItem;
+  private Function<Message, String> itemId = m -> m.payload().path("id").asString();
+  private String account;
+  private Duration interval = Duration.ofSeconds(60);
+  private long answerCap = KitHttp.DEFAULT_ANSWER_CAP;
+  private String output = "out";
+  private final List<Case> extra = new ArrayList<>();
+
+  private PollerMatrix(Class<?> type) {
+    this.type = type;
+  }
+
+  /** The matrix for this trigger type (for the rows' names). */
+  public static PollerMatrix of(Class<?> type) {
+    return new PollerMatrix(type);
+  }
+
+  /** The harness for a fresh fake: the trigger (a test subclass), its config and services. */
+  public PollerMatrix harness(Function<FakeService, NodeHarness.Builder> harness) {
+    this.harness = harness;
+    return this;
+  }
+
+  /** The fake's scripts: how the service answers when nothing is broken. */
+  public PollerMatrix script(Consumer<FakeService> script) {
+    this.script = script;
+    return this;
+  }
+
+  /** The call each poll makes, which the cases break. */
+  public PollerMatrix pollCall(String method, String path) {
+    this.pollMethod = method;
+    this.pollPath = path;
+    return this;
+  }
+
+  /** Makes one new item wait at the service; returns its id, as {@link #itemId} reads it. */
+  public PollerMatrix newItem(Function<FakeService, String> newItem) {
+    this.newItem = newItem;
+    return this;
+  }
+
+  /** How an item's id is read from the message the trigger sends (default {@code payload.id}). */
+  public PollerMatrix itemId(Function<Message, String> itemId) {
+    this.itemId = itemId;
+    return this;
+  }
+
+  /** The OAuth service the trigger signs in with: adds the token cases. */
+  public PollerMatrix account(String serviceName) {
+    this.account = serviceName;
+    return this;
+  }
+
+  /** The trigger's interval in the harness's config (default 60 s). */
+  public PollerMatrix interval(Duration every) {
+    this.interval = every;
+    return this;
+  }
+
+  /** The trigger's answer cap, if not the kit's default. */
+  public PollerMatrix answerCap(long bytes) {
+    this.answerCap = bytes;
+    return this;
+  }
+
+  /** The output items leave by (default {@code out}). */
+  public PollerMatrix output(String output) {
+    this.output = output;
+    return this;
+  }
+
+  /** A case of the plugin's own, beside the standard ones. */
+  public PollerMatrix add(Case c) {
+    extra.add(c);
+    return this;
+  }
+
+  /** The standard cases for this matrix's settings. */
+  public List<Case> cases() {
+    List<Case> cases = new ArrayList<>();
+    cases.add(broken("poll call -> 400", Expect.STUCK, s -> Answer.status(400, "bad request")));
+    cases.add(broken("poll call -> 401", Expect.SIGN_IN, s -> Answer.status(401, "who?")));
+    cases.add(broken("poll call -> 403", Expect.SIGN_IN, s -> Answer.status(403, "no rights")));
+    cases.add(broken("poll call -> 429", Expect.OUTAGE, s -> Answer.status(429, "slow down")));
+    cases.add(broken("poll call -> 500", Expect.OUTAGE, s -> Answer.status(500, "oops")));
+    cases.add(broken("poll call -> 503", Expect.OUTAGE, s -> Answer.status(503, "down")));
+    cases.add(broken("poll call -> connection dropped", Expect.OUTAGE, s -> Answer.dropped()));
+    cases.add(
+        broken(
+            "poll call -> 200 over the answer cap",
+            Expect.STUCK,
+            s -> Answer.generated("{\"x\":\"", answerCap + 1, "\"}")));
+    cases.add(
+        broken(
+            "poll call -> 200 not JSON",
+            Expect.STUCK,
+            s -> Answer.status(200, "<html>").header("Content-Type", "text/html")));
+    if (account != null) {
+      cases.add(
+          new Case(
+              "token: needs signing in",
+              Expect.SIGN_IN,
+              new Breakage() {
+                @Override
+                public void breakIt(FakeService f, NodeHarness h, PollerMatrix m) {
+                  h.accessTokenNeedsSigningIn(account);
+                }
+
+                @Override
+                public void mend(FakeService f, NodeHarness h, PollerMatrix m) {
+                  h.accessToken(account, "tok-mended");
+                }
+              }));
+      cases.add(
+          new Case(
+              "token: provider unreachable",
+              Expect.OUTAGE,
+              new Breakage() {
+                @Override
+                public void breakIt(FakeService f, NodeHarness h, PollerMatrix m) {
+                  h.accessTokenFails(account, "Refreshing the token failed: connect timed out");
+                }
+
+                @Override
+                public void mend(FakeService f, NodeHarness h, PollerMatrix m) {
+                  h.accessToken(account, "tok-mended");
+                }
+              }));
+    }
+    cases.add(
+        new Case(
+            "disabled while the item arrives",
+            Expect.DISABLED,
+            new Breakage() {
+              @Override
+              public void breakIt(FakeService f, NodeHarness h, PollerMatrix m) {
+                h.disable();
+              }
+
+              @Override
+              public void mend(FakeService f, NodeHarness h, PollerMatrix m) {
+                h.enable();
+              }
+            }));
+    cases.add(
+        new Case(
+            "first run -> 503, then mended",
+            Expect.FIRST_RUN_OUTAGE,
+            new Breakage() {
+              @Override
+              public void breakIt(FakeService f, NodeHarness h, PollerMatrix m) {
+                f.override(pollMethod, pollPath, s -> Answer.status(503, "down"));
+              }
+
+              @Override
+              public boolean fromTheStart() {
+                return true;
+              }
+            }));
+    cases.add(
+        new Case(
+            "restart (an upgrade) between two items",
+            Expect.UPGRADE,
+            new Breakage() {
+              @Override
+              public void breakIt(FakeService f, NodeHarness h, PollerMatrix m) {}
+            }));
+    cases.addAll(extra);
+    return cases;
+  }
+
+  private Case broken(String name, Expect expect, Function<Seen, Answer> answer) {
+    return new Case(name, expect, (fake, h, m) -> fake.override(pollMethod, pollPath, answer));
+  }
+
+  /** Runs every case and returns the rows. */
+  public List<Row> rows() throws Exception {
+    Objects.requireNonNull(harness, "harness(...) is needed");
+    Objects.requireNonNull(newItem, "newItem(...) is needed");
+    Objects.requireNonNull(pollPath, "pollCall(...) is needed");
+    List<Row> rows = new ArrayList<>();
+    for (Case c : cases()) {
+      rows.add(run(c));
+    }
+    return rows;
+  }
+
+  /**
+   * Runs every case and checks it.
+   *
+   * @throws AssertionError naming every row that failed, with the whole table
+   */
+  public List<Row> run() throws Exception {
+    List<Row> rows = rows();
+    String table = table(rows);
+    if (rows.stream().anyMatch(r -> r.problem() != null)) {
+      throw new AssertionError(
+          "The poller matrix of " + type.getSimpleName() + " failed:\n" + table);
+    }
+    return rows;
+  }
+
+  /** The rows as a table, one line each. */
+  public static String table(List<Row> rows) {
+    StringBuilder b = new StringBuilder();
+    for (Row r : rows) {
+      b.append(r.line()).append('\n');
+    }
+    return b.toString();
+  }
+
+  private Row run(Case c) throws Exception {
+    try {
+      return runOnce(c);
+    } finally {
+      // no round of this row ends during the next
+      Ticks.await(PollingTrigger::noRoundUnderWay, "the row's last round to end");
+    }
+  }
+
+  private Row runOnce(Case c) throws Exception {
+    try (FakeService fake = FakeService.start()) {
+      script.accept(fake);
+      if (c.breakage().fromTheStart()) {
+        c.breakage().breakIt(fake, null, this);
+      }
+      try (NodeHarness h = startAndWait(harness.apply(fake))) {
+        String id = newItem.apply(fake);
+        if (c.expect() == Expect.UPGRADE) {
+          tick(h);
+          h.restart();
+          Ticks.awaitQuiet();
+          String second = newItem.apply(fake);
+          tick(h);
+          List<String> sent = sent(h);
+          String problem =
+              sent.equals(List.of(id, second))
+                  ? null
+                  : "expected " + List.of(id, second) + " each once";
+          NodeReport r = h.report();
+          return new Row(
+              c,
+              r.status(),
+              r.crashes(),
+              h.alarm() != null,
+              sent.size(),
+              r.status(),
+              h.alarm() != null,
+              sent,
+              problem);
+        }
+        if (!c.breakage().fromTheStart()) {
+          c.breakage().breakIt(fake, h, this);
+        }
+        boolean alarmDuring = false;
+        for (int i = 0; i < 7; i++) {
+          tick(h);
+          alarmDuring |= h.alarm() != null;
+        }
+        NodeReport during = h.report();
+        int sentDuring = sent(h).size();
+        c.breakage().mend(fake, h, this);
+        for (int i = 0; i < 3; i++) {
+          h.advance(PollingTrigger.MAX_OUTAGE_WAIT); // past any wait, and a crash's restart
+          Ticks.awaitQuiet();
+        }
+        NodeReport after = h.report();
+        List<String> sent = sent(h);
+        boolean alarmAfter = h.alarm() != null;
+        String problem =
+            check(c.expect(), during, alarmDuring, sentDuring, after, alarmAfter, sent, id);
+        return new Row(
+            c,
+            during.status(),
+            during.crashes(),
+            alarmDuring,
+            sentDuring,
+            after.status(),
+            alarmAfter,
+            sent,
+            problem);
+      }
+    }
+  }
+
+  private static String check(
+      Expect expect,
+      NodeReport during,
+      boolean alarmDuring,
+      int sentDuring,
+      NodeReport after,
+      boolean alarmAfter,
+      List<String> sent,
+      String id) {
+    List<String> problems = new ArrayList<>();
+    switch (expect) {
+      case OUTAGE, FIRST_RUN_OUTAGE -> {
+        if (during.status() != NodeStatus.ENABLED) problems.add("not enabled during");
+        if (during.crashes() != 0) problems.add("crashed during");
+        if (!alarmDuring) problems.add("no alarm during");
+      }
+      case SIGN_IN -> {
+        if (!alarmDuring) problems.add("no alarm during");
+        if (during.crashes() != 1) problems.add("expected one crash after five polls");
+      }
+      case STUCK -> {
+        if (during.crashes() != 1) problems.add("expected one crash after five polls");
+      }
+      case DISABLED -> {
+        if (during.status() != NodeStatus.DISABLED) problems.add("not disabled during");
+      }
+      case UPGRADE -> {}
+    }
+    if (sentDuring != 0) problems.add("sent while broken");
+    if (after.status() != NodeStatus.ENABLED) problems.add("not enabled after");
+    if (alarmAfter) problems.add("alarm still raised after");
+    if (expect == Expect.FIRST_RUN_OUTAGE) {
+      // A trigger whose first run starts from now does not send what came before it.
+      if (sent.size() > 1 || (!sent.isEmpty() && !sent.equals(List.of(id)))) {
+        problems.add("expected " + id + " at most once");
+      }
+    } else if (!sent.equals(List.of(id))) {
+      problems.add("expected " + id + " sent once");
+    }
+    return problems.isEmpty() ? null : String.join("; ", problems);
+  }
+
+  private List<String> sent(NodeHarness h) {
+    h.awaitHandled(0); // a trigger handles none; this waits for its outputs to be collected
+    return h.received(output).stream().map(itemId).toList();
+  }
+
+  private NodeHarness startAndWait(NodeHarness.Builder b) {
+    long before = PollingTrigger.roundsEnded();
+    NodeHarness h = b.start();
+    Ticks.await(
+        () -> PollingTrigger.roundsEnded() > before && PollingTrigger.noRoundUnderWay(),
+        "the poll at start");
+    return h;
+  }
+
+  /** One interval on: the harness runs the tick's round on this thread. */
+  private void tick(NodeHarness h) {
+    h.advance(interval);
+    Ticks.awaitQuiet();
+  }
+
+  /** Waiting for the trigger's rounds in real time. */
+  static final class Ticks {
+    private Ticks() {}
+
+    static void await(java.util.function.BooleanSupplier done, String what) {
+      long end = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+      while (!done.getAsBoolean()) {
+        if (System.nanoTime() > end) {
+          throw new AssertionError("Waited 20 s for " + what);
+        }
+        sleep(5);
+      }
+    }
+
+    /**
+     * Waits until no round has ended for a short while: a restarted trigger's poll at start runs on
+     * a thread of its own.
+     */
+    static void awaitQuiet() {
+      long last = PollingTrigger.roundsEnded();
+      long quietSince = System.nanoTime();
+      long end = quietSince + Duration.ofSeconds(20).toNanos();
+      while (System.nanoTime() - quietSince < Duration.ofMillis(150).toNanos()
+          || !PollingTrigger.noRoundUnderWay()) {
+        if (System.nanoTime() > end) {
+          return;
+        }
+        sleep(10);
+        long now = PollingTrigger.roundsEnded();
+        if (now != last) {
+          last = now;
+          quietSince = System.nanoTime();
+        }
+      }
+    }
+
+    private static void sleep(long ms) {
+      try {
+        Thread.sleep(ms);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new AssertionError(e);
+      }
+    }
+  }
+}
