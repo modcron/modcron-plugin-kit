@@ -49,7 +49,7 @@ Relocate it under your plugin's own package (the first two parts of your node ty
 | Rule | What the client does |
 |---|---|
 | **No resend once sent** | A POST or PATCH is never sent again once it may have reached the service. After a timeout, a lost connection or a 5xx, its error ends "the request may or may not have been carried out (not repeated, as it is not safe to repeat)". GET, HEAD, PUT, DELETE and OPTIONS are tried again after 502, 503, 504, a timeout or a lost connection. Anything is tried again when the connection was never made. |
-| **Throttling** | A 429 is tried again for any method (the service did nothing), after `Retry-After` or 1, 2, 4 … s; at most 60 s a wait and 5 tries in all. A longer wait asked for is not waited: the error says how long (`CallFailed.retryAfter()`). |
+| **Throttling** | A 429 is tried again for any method (the service did nothing), after `Retry-After` or 1, 2, 4 … s; at most 60 s a wait and 5 tries in all. A longer wait asked for is not waited: the error says how long (`CallFailed.retryAfter()`). A service that says its wait in the error answer instead (Telegram's `parameters.retry_after`) is read with `.retryAfterFrom(answer -> Optional<Duration>)`; `Retry-After` wins when both are there. |
 | **Answer caps** | An answer is read up to 10 MB (50 MB when asked for as an attachment), counted in the node's working memory as it is read. A larger one is an error in words, never an out-of-memory. |
 | **Paths** | Every call stays under the service's base address: same scheme, host and port, no `..`, no encoded slash, no user info. A redirect is not followed. |
 | **Secrets** | Keys, passwords and tokens you give it are blanked in every error, log line and error answer it writes. |

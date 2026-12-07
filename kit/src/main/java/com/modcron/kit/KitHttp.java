@@ -31,9 +31,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -195,6 +197,7 @@ public final class KitHttp implements AutoCloseable {
   private final Supplier<Instant> clock;
   private final Tokens tokens;
   private final Map<String, String> headers;
+  private final Function<String, Optional<Duration>> retryAfterFrom;
 
   private KitHttp(Builder b) {
     if (b.trust != null) {
@@ -219,6 +222,7 @@ public final class KitHttp implements AutoCloseable {
     this.clock = b.clock;
     this.tokens = b.tokens;
     this.headers = Map.copyOf(b.headers);
+    this.retryAfterFrom = b.retryAfterFrom;
   }
 
   /**
@@ -391,7 +395,7 @@ public final class KitHttp implements AutoCloseable {
       Map<String, String> h = headersOf(response);
       if (status >= 400) {
         String answer = errorAnswer(response, s);
-        Duration retryAfter = retryAfter(h.get("retry-after"));
+        Duration retryAfter = retryAfter(h.get("retry-after"), answer);
         if (status == 401 && tokens != null && !tokenRefreshed && safe && attempt < maxTries) {
           tokenRefreshed = true;
           tokens.refused(token);
@@ -777,6 +781,23 @@ public final class KitHttp implements AutoCloseable {
     return Duration.ofSeconds(1L << Math.min(attempt - 1, 6));
   }
 
+  /**
+   * How long the service asked us to wait: its Retry-After header, else what {@link
+   * Builder#retryAfterFrom} reads in its error answer; null when it said neither.
+   */
+  Duration retryAfter(String header, String answer) {
+    Duration d = retryAfter(header);
+    if (d != null || retryAfterFrom == null) {
+      return d;
+    }
+    try {
+      Duration fromAnswer = retryAfterFrom.apply(answer == null ? "" : answer).orElse(null);
+      return fromAnswer == null || fromAnswer.isNegative() ? null : fromAnswer;
+    } catch (RuntimeException notUnderstood) {
+      return null; // the plugin's reader could not read it: as if the service said nothing
+    }
+  }
+
   /** Retry-After in seconds or as an HTTP date; null when absent or not understood. */
   Duration retryAfter(String value) {
     if (value == null || value.isBlank()) {
@@ -868,6 +889,7 @@ public final class KitHttp implements AutoCloseable {
     private Tokens tokens;
     private final Map<String, String> headers = new LinkedHashMap<>();
     private TlsTrust trust; // set by of(...): share the plugin's client for it
+    private Function<String, Optional<Duration>> retryAfterFrom;
 
     private Builder(HttpClient.Builder client, BaseAddress base) {
       this.client = client;
@@ -952,6 +974,20 @@ public final class KitHttp implements AutoCloseable {
      */
     public Builder bearer(Tokens tokens) {
       this.tokens = tokens;
+      return this;
+    }
+
+    /**
+     * How to read the wait a service asks for in its error answer, for a service that says it there
+     * rather than (or as well as) in Retry-After, such as Telegram's {@code
+     * parameters.retry_after}: given the answer's text (secrets blanked, at most {@value
+     * KitHttp#ERROR_ANSWER_CHARS} characters), it returns the wait or empty. Retry-After wins when
+     * both are there. Used wherever Retry-After is: a 429's wait, a 502, 503 or 504's on a call
+     * that is safe to repeat, and {@link CallFailed#retryAfter()}. A reader that throws counts as
+     * empty.
+     */
+    public Builder retryAfterFrom(Function<String, Optional<Duration>> fromAnswer) {
+      this.retryAfterFrom = fromAnswer;
       return this;
     }
 
