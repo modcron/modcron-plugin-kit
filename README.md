@@ -57,6 +57,8 @@ Relocate it under your plugin's own package (the first two parts of your node ty
 | **Simulated** | When the node is simulated (the UI's preview, `host.simulating()`), each call is tried once and never waits; the error says what a real run would do ("… asked us to wait 30 s; a real run would wait and try again"). |
 | **The server's proxy and trust** | It is built from `host.httpClient(…)`, so it goes through the server's outbound proxy, signs in to it, and trusts what the server trusts. |
 
+**A service's own words.** By default an error answer is quoted as it came ("Example answered 403 Forbidden: {…}"). A service that explains itself in its answer can be put in its own words with `.errorWords((status, answer) -> words)`, such as "Telegram answered 403: Forbidden: bot was blocked by the user" from Telegram's `description`; null keeps the kit's. The failure keeps its kind, status, wait and "may have been carried out", the kit still adds the tries, the wait and "may or may not have been carried out" after the words, and every secret it knows is blanked in them.
+
 Every failure is a `CallFailed` (a `NodeError`) whose `kind()` says what happened: `UNREACHABLE`, `NO_ANSWER`, `THROTTLED`, `UNAVAILABLE` (5xx), `SIGN_IN_REFUSED` (401, 403), `REFUSED` (other 4xx), `TOO_LARGE`, `NOT_JSON`, `NOT_ON_SERVICE` or `STOPPED`. `kind().outage()` is true for the first four. `mayHaveBeenCarriedOut()` is true when a call that is not safe to repeat may have reached the service.
 
 ### In a processing node

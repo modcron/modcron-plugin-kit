@@ -35,6 +35,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import tools.jackson.databind.json.JsonMapper;
@@ -198,6 +199,7 @@ public final class KitHttp implements AutoCloseable {
   private final Tokens tokens;
   private final Map<String, String> headers;
   private final Function<String, Optional<Duration>> retryAfterFrom;
+  private final BiFunction<Integer, String, String> errorWords;
 
   private KitHttp(Builder b) {
     if (b.trust != null) {
@@ -223,6 +225,7 @@ public final class KitHttp implements AutoCloseable {
     this.tokens = b.tokens;
     this.headers = Map.copyOf(b.headers);
     this.retryAfterFrom = b.retryAfterFrom;
+    this.errorWords = b.errorWords;
   }
 
   /**
@@ -403,7 +406,8 @@ public final class KitHttp implements AutoCloseable {
         }
         if (status == 429) {
           Duration wait = retryAfter != null ? retryAfter : backoff(attempt);
-          String what = service + " is throttling calls (429 Too Many Requests)";
+          String said = said(status, answer);
+          String what = said != null ? said : service + " is throttling calls (429 Too Many Requests)";
           if (attempt < maxTries && wait.compareTo(maxWait) <= 0) {
             waitThenRetry(s, wait, what, attempt);
             continue;
@@ -411,7 +415,7 @@ public final class KitHttp implements AutoCloseable {
           throw failed(
               s,
               CallFailed.Kind.THROTTLED,
-              throttled(retryAfter, attempt),
+              throttled(said, retryAfter, attempt),
               status,
               retryAfter,
               false,
@@ -421,7 +425,9 @@ public final class KitHttp implements AutoCloseable {
         if (gateway && safe) {
           Duration wait = retryAfter != null ? retryAfter : backoff(attempt);
           if (attempt < maxTries && wait.compareTo(maxWait) <= 0) {
-            waitThenRetry(s, wait, service + " answered " + statusText(status), attempt);
+            String said = said(status, answer);
+            waitThenRetry(
+                s, wait, said != null ? said : service + " answered " + statusText(status), attempt);
             continue;
           }
         }
@@ -464,9 +470,11 @@ public final class KitHttp implements AutoCloseable {
       Secrets s, KitRequest r, int status, Duration retryAfter, String answer, int attempt) {
     boolean safe = safeToRepeat(r.method);
     String quoted = answer.isEmpty() ? "" : ": " + cut(answer, QUOTED_CHARS);
+    String said = said(status, answer);
     if (status >= 500) {
       String tries = attempt > 1 ? " (" + attempt + " tries)" : "";
-      String what = service + " answered " + statusText(status) + tries + quoted;
+      String what =
+          said != null ? said + tries : service + " answered " + statusText(status) + tries + quoted;
       boolean unknown = !safe;
       return failed(
           s,
@@ -485,11 +493,27 @@ public final class KitHttp implements AutoCloseable {
     return failed(
         s,
         kind,
-        service + " answered " + statusText(status) + quoted,
+        said != null ? said : service + " answered " + statusText(status) + quoted,
         status,
         retryAfter,
         false,
         answer);
+  }
+
+  /**
+   * The service's error answer in its own words, from {@link Builder#errorWords}; null for the
+   * kit's own (none given, it gave null or blank, or it threw).
+   */
+  private String said(int status, String answer) {
+    if (errorWords == null) {
+      return null;
+    }
+    try {
+      String w = errorWords.apply(status, answer == null ? "" : answer);
+      return w == null || w.isBlank() ? null : w.strip();
+    } catch (RuntimeException notUnderstood) {
+      return null;
+    }
   }
 
   private static boolean isGateway(int status) {
@@ -507,7 +531,17 @@ public final class KitHttp implements AutoCloseable {
     };
   }
 
-  private String throttled(Duration retryAfter, int attempt) {
+  private String throttled(String said, Duration retryAfter, int attempt) {
+    if (said != null) {
+      String asked = retryAfter == null ? "" : "; it asked us to wait " + words(retryAfter);
+      if (simulating) {
+        return said + asked + "; a real run would wait and try again";
+      }
+      if (retryAfter != null && retryAfter.compareTo(maxWait) > 0) {
+        return said + asked + ", longer than a call waits (" + words(maxWait) + ")";
+      }
+      return said + " (still after " + attempt + " tries)" + asked;
+    }
     String asked = retryAfter == null ? "" : " and asked us to wait " + words(retryAfter);
     if (simulating) {
       return service
@@ -890,6 +924,7 @@ public final class KitHttp implements AutoCloseable {
     private final Map<String, String> headers = new LinkedHashMap<>();
     private TlsTrust trust; // set by of(...): share the plugin's client for it
     private Function<String, Optional<Duration>> retryAfterFrom;
+    private BiFunction<Integer, String, String> errorWords;
 
     private Builder(HttpClient.Builder client, BaseAddress base) {
       this.client = client;
@@ -988,6 +1023,23 @@ public final class KitHttp implements AutoCloseable {
      */
     public Builder retryAfterFrom(Function<String, Optional<Duration>> fromAnswer) {
       this.retryAfterFrom = fromAnswer;
+      return this;
+    }
+
+    /**
+     * The service's error answers in its own words, such as {@code "Telegram answered 403:
+     * Forbidden: bot was blocked by the user"} from the {@code description} in Telegram's answer:
+     * given the status and the answer's text (secrets blanked, at most {@value
+     * KitHttp#ERROR_ANSWER_CHARS} characters), it returns the words, or null for the kit's own
+     * ("Example answered 403 Forbidden: {...}"). The failure keeps its kind, status, {@link
+     * CallFailed#retryAfter()} and {@link CallFailed#mayHaveBeenCarriedOut()}, and the kit still
+     * adds what it adds after the words (the tries, "may or may not have been carried out", the
+     * wait asked for, what a real run would do); every secret it knows is blanked in them. Used
+     * for every answer of 400 or more, and for the log line before a try again. Words that are
+     * blank or a reader that throws count as null.
+     */
+    public Builder errorWords(BiFunction<Integer, String, String> words) {
+      this.errorWords = words;
       return this;
     }
 
