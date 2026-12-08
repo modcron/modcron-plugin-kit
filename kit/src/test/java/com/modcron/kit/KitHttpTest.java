@@ -705,4 +705,26 @@ class KitHttpTest {
       lines.add(m);
     }
   }
+
+  @Test
+  void aRedirectIsNotFollowedEvenWhenTheCallersBuilderSaysTo() throws Exception {
+    // a redirect could lead off the base address (and take the sign-in with it): the kit's client
+    // never follows one, whatever the JDK builder it was given says
+    service.then(
+        Reply.of(302, "", "Location", service.base() + "/elsewhere"), Reply.of(200, "{\"n\":1}"));
+    try (KitHttp http =
+            KitHttp.builder(
+                    HttpClient.newBuilder().followRedirects(HttpClient.Redirect.ALWAYS),
+                    service.base())
+                .service("Example")
+                .waits(waits::add)
+                .log(new Lines(lines))
+                .build();
+        KitAnswer a = http.send(KitRequest.get("/items"))) {
+      assertThat(a.status()).isEqualTo(302);
+      assertThat(a.header("Location")).isEqualTo(service.base() + "/elsewhere");
+    }
+    assertThat(service.asked()).extracting(StandIn.Asked::path).containsExactly("/items");
+    assertThat(waits).isEmpty();
+  }
 }
