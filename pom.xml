@@ -27,6 +27,8 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <!-- The Modcron build (Maven version) whose Node API this library is compiled against; the server provides it at
          run time. The kit needs Node API 0.5 or newer (host.httpClient(TlsTrust), host.simulating()). -->
+    <modcron.node-api.version>0.6.0</modcron.node-api.version>
+    <!-- The Modcron build whose engine and test harness the tests run on (not the Node API). -->
     <modcron.version>0.3.0-SNAPSHOT</modcron.version>
     <jackson.version>3.3.0</jackson.version>
     <!-- Proxy sign-in on a tunnel: tests build clients before any harness may have cleared it. -->
@@ -38,7 +40,7 @@
       <dependency>
         <groupId>com.modcron</groupId>
         <artifactId>modcron-node-api</artifactId>
-        <version>${modcron.version}</version>
+        <version>${modcron.node-api.version}</version>
         <scope>provided</scope>
       </dependency>
       <dependency>
