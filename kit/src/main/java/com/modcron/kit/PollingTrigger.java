@@ -439,6 +439,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     if (longPoll) {
       handWanted.incrementAndGet();
     }
+    boolean locked = false;
     try {
       if (!pollLock.tryLock()) {
         if (!longPoll) {
@@ -459,9 +460,11 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
         pollLock.unlock();
         throw new NodeError("This trigger is not polling");
       }
-    } catch (RuntimeException | InterruptedException e) {
-      handDone(longPoll);
-      throw e;
+      locked = true;
+    } finally {
+      if (!locked) {
+        handDone(longPoll); // refused or stopped: no longer wanted, whatever was thrown
+      }
     }
     try {
       pollPages(host, true);
