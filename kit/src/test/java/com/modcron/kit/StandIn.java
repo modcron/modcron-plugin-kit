@@ -29,6 +29,9 @@ final class StandIn implements AutoCloseable {
       boolean hangUp,
       boolean hang,
       long chunkedBytes) {
+    /** chunkedBytes for a given body sent without a length. */
+    static final long UNSIZED = -2;
+
     static Reply of(int status, String body, String... headers) {
       Map<String, String> h = new java.util.LinkedHashMap<>();
       for (int i = 0; i + 1 < headers.length; i += 2) {
@@ -43,6 +46,12 @@ final class StandIn implements AutoCloseable {
 
     static Reply silent() {
       return new Reply(0, Map.of(), new byte[0], false, true, -1);
+    }
+
+    /** This answer sent without a length (chunked). */
+    static Reply chunkedOf(int status, String body, String... headers) {
+      Reply r = of(status, body, headers);
+      return new Reply(status, r.headers(), r.body(), false, false, UNSIZED);
     }
 
     /** 200 with this many bytes, sent without a length (chunked). */
@@ -152,7 +161,8 @@ final class StandIn implements AutoCloseable {
       }
       return;
     }
-    x.sendResponseHeaders(r.status(), r.body().length == 0 ? -1 : r.body().length);
+    long length = r.body().length == 0 ? -1 : r.body().length;
+    x.sendResponseHeaders(r.status(), r.chunkedBytes() == Reply.UNSIZED ? 0 : length);
     try (OutputStream out = x.getResponseBody()) {
       out.write(r.body());
     } catch (IOException e) {

@@ -109,6 +109,30 @@ class WebPageTest {
   }
 
   @Test
+  void anUnlabelledXmlErrorWithoutAPrologIsNotAPage() {
+    String xml = "<Error><Code>NoSuchKey</Code><Message>gone</Message></Error>";
+    service.then(Reply.of(404, xml));
+    try (KitHttp http = client().build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/items")))
+          .isInstanceOfSatisfying(
+              CallFailed.class, f -> assertThat(f.answer()).isEqualTo(xml));
+    }
+  }
+
+  @Test
+  void aKnownLengthOfAMebibyteOrMoreIsExactAndAnUnknownOneIsAtLeast() {
+    String big = page(2 * 1024 * 1024);
+    service.then(Reply.of(502, big, "Content-Type", "text/html"));
+    service.then(Reply.chunkedOf(502, big, "Content-Type", "text/html"));
+    try (KitHttp http = client().build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.post("/a")))
+          .hasMessageContaining("(HTTP 502, 2,097,152 bytes): check");
+      assertThatThrownBy(() -> http.send(KitRequest.post("/a")))
+          .hasMessageContaining("(HTTP 502, 1,048,576 bytes or more): check");
+    }
+  }
+
+  @Test
   void aTriggersAlarmAndLogSayItWithoutThePage() {
     service.otherwise(Reply.of(502, PAGE, "Content-Type", "text/html"));
     try (NodeHarness h =

@@ -396,7 +396,7 @@ public final class KitHttp implements AutoCloseable {
         ErrorAnswer read = errorAnswer(response, h, s);
         // A web page is not the service's answer (a proxy's or a host's page at that address):
         // it is said as such, and none of it goes into words, alarms, logs or the failure.
-        String page = read.page() ? webPage(status, read.bytes()) : null;
+        String page = read.page() ? webPage(status, read.bytes(), read.atLeast()) : null;
         String answer = page != null ? "" : read.text();
         Duration retryAfter = retryAfter(h.get("retry-after"), answer);
         if (status == 401 && tokens != null && !tokenRefreshed && safe && attempt < maxTries) {
@@ -787,9 +787,10 @@ public final class KitHttp implements AutoCloseable {
 
   /**
    * An error answer: its text (secrets blanked, cut), how many bytes it had (its Content-Length, or
-   * as many as were read, up to {@link #PAGE_COUNT_BYTES}), and whether it is a web page.
+   * as many as were read, up to {@link #PAGE_COUNT_BYTES}: then {@code atLeast}), and whether it is
+   * a web page.
    */
-  record ErrorAnswer(String text, long bytes, boolean page) {}
+  record ErrorAnswer(String text, long bytes, boolean atLeast, boolean page) {}
 
   /** The most bytes of an error answer counted (and thrown away) when it gives no length. */
   static final long PAGE_COUNT_BYTES = 1024 * 1024;
@@ -808,16 +809,18 @@ public final class KitHttp implements AutoCloseable {
       return new ErrorAnswer(
           cut(s.scrub(text), ERROR_ANSWER_CHARS),
           length >= 0 ? length : bytes,
+          length < 0 && bytes >= PAGE_COUNT_BYTES,
           isWebPage(h.get("content-type"), text));
     } catch (IOException e) {
-      return new ErrorAnswer("", 0, false);
+      return new ErrorAnswer("", 0, false, false);
     }
   }
 
   /**
-   * Whether an error answer is a web page: said so ({@code text/html}, XHTML), or HTML however
-   * labelled (it starts with {@code <!DOCTYPE html}, {@code <html}, or another tag that is not XML's
-   * own {@code <?xml}, which XML services answer with).
+   * Whether an error answer is a web page: said so ({@code text/html}, XHTML), or, when not said
+   * to be XML or JSON, HTML by its look: it starts with a tag and either starts with {@code
+   * <!DOCTYPE html} or has an {@code <html}, {@code <head}, {@code <body} or {@code <title} tag. An
+   * XML error ({@code <Error>…}, with or without {@code <?xml}) is not one.
    */
   static boolean isWebPage(String contentType, String text) {
     String type = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT);
@@ -827,12 +830,18 @@ public final class KitHttp implements AutoCloseable {
     if (type.contains("xml") || type.contains("json")) {
       return false;
     }
-    String t = text.stripLeading();
-    return t.startsWith("<") && !t.startsWith("<?xml");
+    String t = text.stripLeading().toLowerCase(Locale.ROOT);
+    if (!t.startsWith("<")) {
+      return false;
+    }
+    return t.startsWith("<!doctype html") || HTML_TAG.matcher(t).find();
   }
 
+  private static final java.util.regex.Pattern HTML_TAG =
+      java.util.regex.Pattern.compile("<(html|head|body|title)[\\s>]");
+
   /** The words for a web page answered at the service's address. */
-  private String webPage(int status, long bytes) {
+  private String webPage(int status, long bytes, boolean atLeast) {
     return service
         + "'s address answered with a web page, not "
         + service
@@ -840,7 +849,7 @@ public final class KitHttp implements AutoCloseable {
         + status
         + ", "
         + String.format(Locale.ROOT, "%,d", bytes)
-        + (bytes >= PAGE_COUNT_BYTES ? " bytes or more" : " bytes")
+        + (atLeast ? " bytes or more" : " bytes")
         + "): check the address";
   }
 
