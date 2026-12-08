@@ -2,7 +2,7 @@
 
 A small Java library for people writing [Modcron](https://github.com/modcron) plugins. You shade it into your plugin's jar. It gives you three things that every plugin talking to a web service needs, so you don't have to write them again:
 
-**Not usable from outside yet:** the kit needs Modcron's Node API 0.5 or newer, which is not published yet, and the kit itself is in no Maven repository (the dependency snippet below names `0.1.0-SNAPSHOT`, which you can only get by building the kit from this source once the Node API is available).
+**Getting it:** the kit needs the [Modcron Node API](https://github.com/modcron/modcron-node-api) 0.5 or newer (install its jar from the [releases page](https://github.com/modcron/modcron-node-api/releases), as its README describes). The kit itself is in no Maven repository yet, and building it needs Modcron's test harness (`modcron-node-testing`), which is not public yet (see Build); the dependency snippet below names `0.1.0-SNAPSHOT`, which a build of this source installs.
 
 - **`KitHttp`**: an HTTP client for one service that keeps Modcron's *house rules* (below).
 - **`PollingTrigger`**: the skeleton of a trigger that asks a service for what is new, again and again, without losing or repeating an item.
@@ -169,7 +169,7 @@ What the kit does for you:
 
 ## Build
 
-Needs Java 26 or newer and Maven: `mvn verify`. **This repository cannot be built from outside yet:** it compiles against the Modcron Node API (`com.modcron:modcron-node-api`), which is not public yet. The Node API will be published as its own public repository.
+Needs Java 26 or newer and Maven: `mvn verify`. It compiles against the [Modcron Node API](https://github.com/modcron/modcron-node-api) (`com.modcron:modcron-node-api`; its [releases page](https://github.com/modcron/modcron-node-api/releases) has the jar and the `mvn install:install-file` command in its README). Its tests (and the `testing` module's) run on Modcron's engine and test harness (`modcron-node-testing`), which are not public yet, so the full `mvn verify` cannot be run from outside yet.
 
 ## Licence
 
