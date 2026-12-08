@@ -116,6 +116,28 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   private volatile Thread polling;
   private final ReentrantLock pollLock = new ReentrantLock();
 
+  /**
+   * The longest a trigger by hand waits, in long-poll mode, for a poll whose service has answered
+   * to send its items; then it is {@code AlreadyBeingTriggered}.
+   */
+  public static final Duration MAX_HAND_WAIT = Duration.ofMinutes(2);
+
+  /** Long-poll mode, as {@link #longPolls} said at start. */
+  private volatile boolean longPollMode;
+
+  /** Triggers by hand under way or waiting (long-poll mode): the loop lets them go first. */
+  private final java.util.concurrent.atomic.AtomicInteger handWanted =
+      new java.util.concurrent.atomic.AtomicInteger();
+
+  /**
+   * Guards {@link #mayCancel} and {@link #cancelledForHand}: a trigger by hand interrupts the
+   * polling thread only while its service has not answered, never once it sends its items.
+   */
+  private final Object handGuard = new Object();
+
+  private boolean mayCancel;
+  private boolean cancelledForHand;
+
   /** In long-poll mode: a loop of polls runs (or a tick is about to start one). */
   private final java.util.concurrent.atomic.AtomicBoolean looping =
       new java.util.concurrent.atomic.AtomicBoolean();
@@ -160,7 +182,8 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
    * wait of {@link #MIN_LONG_POLL_GAP}. In trouble (an outage, a refused sign-in, stuck, busy) it
    * goes back to the ticks of {@link #interval} and the waits, alarms and failing described above,
    * unchanged, and to the loop at the next poll that works. A stop ends a poll the service holds
-   * open at once. The interval is then the step of those retries, not of the polls. False by
+   * open at once; a trigger by hand ends it too and polls at once (see {@link #trigger} and {@link
+   * Poll#answered}). The interval is then the step of those retries, not of the polls. False by
    * default: a poll at each tick.
    */
   protected boolean longPolls(C config) {
@@ -282,6 +305,18 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     public void checkNotStopped() {
       trigger.checkNotStopped();
     }
+
+    /**
+     * In long-poll mode, says that the service has answered with something new: from here a
+     * trigger by hand waits for this poll to send its items, rather than ending it. Call it as soon
+     * as the long poll's call returns with items, before any further calls (such as downloading
+     * their files). Until then (and if it is never called, until {@code poll} returns) a trigger by
+     * hand ends the poll as a stop does: the call is cancelled, the place stays, nothing is sent
+     * for it, and the trigger's own poll follows at once. Does nothing in interval mode.
+     */
+    public void answered() {
+      trigger.answeredNow();
+    }
   }
 
   /** Thrown between two steps of a poll once the trigger is stopped. */
@@ -337,6 +372,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       started(host);
     }
     try {
+      longPollMode = longPolls(host.config());
       Duration every = interval(host.config());
       Registration r = host.schedule().every(every, run -> round(host, every));
       ticks = r;
@@ -383,7 +419,13 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
    * failure is thrown for the caller; it does not count towards giving up. A success ends an
    * outage.
    *
-   * @throws AlreadyBeingTriggered if a poll is under way
+   * <p>In long-poll mode a poll the service holds open is ended for it (as a stop ends it: the
+   * call is cancelled, the place stays, nothing is sent for it), and one whose service has answered
+   * ({@link Poll#answered}, or {@code poll} returned) is waited for, up to {@link #MAX_HAND_WAIT},
+   * while it sends its items; then the poll by hand runs, and the loop goes on after it.
+   *
+   * @throws AlreadyBeingTriggered if a poll is under way (in long-poll mode: still, after the
+   *     wait)
    */
   @Override
   public void trigger(TriggerHost<C> host, JsonNode payload) throws Exception {
@@ -393,8 +435,33 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     if (stopped) {
       throw new NodeError("This trigger is not polling");
     }
-    if (!pollLock.tryLock()) {
-      throw new AlreadyBeingTriggered();
+    boolean longPoll = longPollMode;
+    if (longPoll) {
+      handWanted.incrementAndGet();
+    }
+    try {
+      if (!pollLock.tryLock()) {
+        if (!longPoll) {
+          throw new AlreadyBeingTriggered();
+        }
+        synchronized (handGuard) {
+          Thread t = polling;
+          if (mayCancel && t != null && !cancelledForHand) {
+            cancelledForHand = true;
+            t.interrupt();
+          }
+        }
+        if (!pollLock.tryLock(MAX_HAND_WAIT.toMillis(), TimeUnit.MILLISECONDS)) {
+          throw new AlreadyBeingTriggered();
+        }
+      }
+      if (stopped) {
+        pollLock.unlock();
+        throw new NodeError("This trigger is not polling");
+      }
+    } catch (RuntimeException | InterruptedException e) {
+      handDone(longPoll);
+      throw e;
     }
     try {
       pollPages(host, true);
@@ -414,6 +481,59 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
           : new NodeError("Polling " + service + " failed: " + e.getMessage(), e);
     } finally {
       pollLock.unlock();
+      handDone(longPoll);
+    }
+  }
+
+  private void handDone(boolean longPoll) {
+    if (longPoll && handWanted.decrementAndGet() == 0) {
+      synchronized (handWanted) {
+        handWanted.notifyAll();
+      }
+    }
+  }
+
+  /** The loop lets triggers by hand go first; false if the trigger stopped meanwhile. */
+  private boolean afterHand() {
+    synchronized (handWanted) {
+      while (handWanted.get() > 0 && !stopped) {
+        try {
+          handWanted.wait(50);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          return false;
+        }
+      }
+    }
+    return !stopped;
+  }
+
+  /** Polling thread: the service answered; from here a trigger by hand waits for this poll. */
+  final void answeredNow() {
+    synchronized (handGuard) {
+      if (!mayCancel) {
+        return;
+      }
+      mayCancel = false;
+      if (cancelledForHand) {
+        // Ended for a trigger by hand just as the answer came: keep the answer; the trigger waits.
+        cancelledForHand = false;
+        Thread.interrupted();
+      }
+    }
+  }
+
+  /** Polling thread, after a failed poll: whether it was ended for a trigger by hand. */
+  private boolean takeHandCancel() {
+    synchronized (handGuard) {
+      mayCancel = false;
+      if (cancelledForHand && !stopped) {
+        cancelledForHand = false;
+        Thread.interrupted();
+        return true;
+      }
+      cancelledForHand = false;
+      return false;
     }
   }
 
@@ -435,7 +555,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
             .start(
                 () -> {
                   try {
-                    while (!stopped && gap(lastPoll) && pollOnce(host, every)) {
+                    while (!stopped && gap(lastPoll) && afterHand() && pollOnce(host, every)) {
                       // the next poll at once
                     }
                   } finally {
@@ -484,8 +604,12 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       return false;
     }
     if (!pollLock.tryLock()) {
-      host.log().debug("Poll skipped: the poll before is still running");
       ROUNDS_ENDED.incrementAndGet();
+      if (longPollMode && handWanted.get() > 0) {
+        lastPoll = new LastPoll(1, 0); // a poll by hand: the loop goes on after it, at once
+        return true;
+      }
+      host.log().debug("Poll skipped: the poll before is still running");
       return false;
     }
     Instant began = host.now();
@@ -499,6 +623,26 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       succeeded(host);
       lastPoll = new LastPoll(sent, System.nanoTime() - t0);
       return true;
+    } catch (Throwable e) {
+      if (longPollMode && takeHandCancel()) {
+        // Ended for a trigger by hand: nothing sent for it, the place stays; no trouble.
+        host.log().debug("Poll ended for a trigger by hand");
+        lastPoll = new LastPoll(1, 0);
+        return true;
+      }
+      failedPoll(host, every, began, e);
+    } finally {
+      polling = null;
+      pollLock.unlock();
+      ROUNDS_ENDED.incrementAndGet();
+    }
+    return false;
+  }
+
+  /** What a failed poll comes to: busy, stopped, or trouble counted towards giving up. */
+  private void failedPoll(TriggerHost<C> host, Duration every, Instant began, Throwable thrown) {
+    try {
+      throw thrown;
     } catch (Overloaded e) {
       // Before TriggerDisabled: Overloaded is one. The flow or the memory is short, not stopped.
       if (!stopped) {
@@ -516,12 +660,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
           // The listener was replaced meanwhile; the new one polls on.
         }
       }
-    } finally {
-      polling = null;
-      pollLock.unlock();
-      ROUNDS_ENDED.incrementAndGet();
     }
-    return false;
   }
 
   /**
@@ -558,7 +697,16 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     }
     for (int pages = 0; pages < MAX_PAGES; pages++) {
       checkNotStopped();
+      boolean cancellable = longPollMode && !byHand;
+      if (cancellable) {
+        synchronized (handGuard) {
+          mayCancel = true;
+        }
+      }
       Page page = poll(new Poll<>(this, host, place, byHand));
+      if (cancellable) {
+        answeredNow(); // it returned: its items are sent, and a trigger by hand waits for them
+      }
       Remembered r = remembered;
       Set<String> sent = Objects.equals(r.place(), place) ? r.keys() : newKeys();
       remembered = new Remembered(place, sent);

@@ -6,7 +6,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.modcron.kit.StandIn.Reply;
 import com.modcron.node.NodeType;
 import com.modcron.testing.NodeHarness;
+import tools.jackson.databind.JsonNode;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
@@ -17,7 +19,8 @@ import org.junit.jupiter.api.Test;
 /**
  * Long-poll mode: while all is well the trigger polls again as soon as a poll returns, never
  * faster than once a second when the service answers "nothing" at once; trouble goes back to the
- * ticks and their waits; a stop ends a poll the service holds open at once. The harness's clock
+ * ticks and their waits; a stop ends a poll the service holds open at once, and a trigger by hand
+ * ends it too and polls at once, but waits for a poll whose service has answered. The harness's clock
  * stands still in these tests unless a test moves it, so every poll in real time is the loop's.
  */
 class LongPollTest {
@@ -33,6 +36,34 @@ class LongPollTest {
     @Override
     protected boolean longPolls(Config c) {
       return true;
+    }
+  }
+
+  /**
+   * Feed In in long-poll mode whose items are each sent with a file: it says it was answered as
+   * soon as the list comes, before fetching the files.
+   */
+  @NodeType(id = "kit-feed-long-files", name = "Feed Files (long polls)", category = "triggers")
+  public static class LongFiles extends Feed.Files {
+    @Override
+    protected boolean longPolls(Config c) {
+      return true;
+    }
+
+    @Override
+    protected Page poll(Poll<Config> poll) throws Exception {
+      long after = poll.firstRun() ? 0 : poll.place().asLong();
+      try (KitAnswer a = http.send(KitRequest.get("/updates").query("after", "" + after))) {
+        JsonNode body = a.json();
+        if (!body.path("items").isEmpty()) {
+          poll.answered();
+        }
+        List<Page.Item> items = new java.util.ArrayList<>();
+        for (JsonNode item : body.path("items")) {
+          items.add(item(item));
+        }
+        return new Page(items, body.path("next"), body.path("more").asBoolean());
+      }
     }
   }
 
@@ -56,7 +87,11 @@ class LongPollTest {
   }
 
   NodeHarness start() {
-    return NodeHarness.of(LongIn.class)
+    return start(LongIn.class);
+  }
+
+  NodeHarness start(Class<? extends Feed.In> type) {
+    return NodeHarness.of(type)
         .config(Map.of("base", standIn.base(), "pollSeconds", EVERY.toSeconds(), "account", "acc"))
         .service("acc", new Feed.Account("me"))
         .accessToken("acc", "tok")
@@ -156,6 +191,85 @@ class LongPollTest {
       await(PollingTrigger::noRoundUnderWay, Duration.ofSeconds(2));
     } finally {
       h.close();
+    }
+  }
+
+  @Test
+  void byHandDuringAHeldPollEndsItAndPollsAtOnceLosingAndDoublingNothing() throws Exception {
+    // the first poll is held open by the service (as Telegram holds getUpdates for 50 s) and does
+    // not see what comes meanwhile; every later one answers at once
+    AtomicInteger asked = new AtomicInteger();
+    standIn.handler(
+        a ->
+            a.path().equals("/updates") && asked.incrementAndGet() == 1
+                ? Reply.silent()
+                : feed.answer(a));
+    try (NodeHarness h = start()) {
+      await(() -> asked.get() == 1, Duration.ofSeconds(5));
+      sleep(200); // held at the service now
+      feed.items.add("a");
+      long t0 = System.nanoTime();
+      var made = h.trigger();
+      long took = (System.nanoTime() - t0) / 1_000_000;
+      assertThat(took).as("ms for the trigger by hand").isLessThan(2_000);
+      assertThat(made).hasSize(1);
+      // the loop goes on after it: a new item arrives without a tick
+      feed.items.add("b");
+      await(() -> h.received("out").size() == 2, Duration.ofSeconds(5));
+      sleep(1_500);
+      assertThat(h.received("out")).extracting(m -> m.payload().path("id").asString())
+          .containsExactly("a", "b");
+      assertThat(h.alarm()).isNull();
+      assertThat(h.received("error")).isEmpty();
+    }
+  }
+
+  @Test
+  void byHandDuringAPollWhoseServiceAnsweredWaitsForItsItemsThenPolls() throws Exception {
+    // the list comes at once; each item's file takes 400 ms, so the poll is sending for 1.2 s
+    AtomicInteger files = new AtomicInteger();
+    standIn.handler(
+        a -> {
+          if (a.path().startsWith("/files/")) {
+            files.incrementAndGet();
+            sleep(400);
+            return Reply.of(200, "file " + a.path());
+          }
+          return feed.answer(a);
+        });
+    try (NodeHarness h = start(LongFiles.class)) {
+      sleep(300); // the loop holds nothing (empty answers, a second apart)
+      feed.items.add("a");
+      feed.items.add("b");
+      await(() -> files.get() == 1, Duration.ofSeconds(5)); // answered, fetching the first file
+      var made = h.trigger(); // waits for a and b, then polls: nothing new
+      assertThat(made).isEmpty();
+      assertThat(h.received("out")).extracting(m -> m.payload().path("id").asString())
+          .containsExactly("a", "b");
+      assertThat(files.get()).as("each file fetched once").isEqualTo(2);
+      feed.items.add("c");
+      await(() -> h.received("out").size() == 3, Duration.ofSeconds(5)); // the loop again
+      assertThat(h.received("error")).isEmpty();
+    }
+  }
+
+  @Test
+  void intervalModeStillAnswersAlreadyBeingTriggeredWhileAPollRuns() {
+    standIn.handler(
+        a -> {
+          sleep(1_000);
+          return feed.answer(a);
+        });
+    try (NodeHarness h =
+        NodeHarness.of(Feed.In.class)
+            .config(
+                Map.of("base", standIn.base(), "pollSeconds", EVERY.toSeconds(), "account", "acc"))
+            .service("acc", new Feed.Account("me"))
+            .accessToken("acc", "tok")
+            .start()) {
+      sleep(200); // the poll at start is under way
+      org.assertj.core.api.Assertions.assertThatThrownBy(h::trigger)
+          .hasMessageContaining("already");
     }
   }
 }
