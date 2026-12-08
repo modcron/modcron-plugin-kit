@@ -27,7 +27,7 @@ class WaitsTest {
 
   StandIn standIn;
   Feed.Service feed;
-  NodeHarness h;
+  volatile NodeHarness h;
 
   /** Times on the harness's clock at which the service was asked (one or more per poll). */
   final List<Instant> asked = new CopyOnWriteArrayList<>();
@@ -47,8 +47,11 @@ class WaitsTest {
     feed = new Feed.Service();
     standIn.handler(
         a -> {
-          if (a.path().equals("/updates") && h != null) {
-            asked.add(h.now());
+          if (a.path().equals("/updates")) {
+            // The poll at start can come before start() has returned and set h: the clock is
+            // still at START then, as it moves only when the test moves it.
+            NodeHarness harness = h;
+            asked.add(harness == null ? START : harness.now());
           }
           return feed.answer(a);
         });
