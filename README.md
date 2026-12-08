@@ -2,7 +2,7 @@
 
 A small Java library for people writing [Modcron](https://github.com/modcron) plugins. You shade it into your plugin's jar. It gives you three things that every plugin talking to a web service needs, so you don't have to write them again:
 
-**Getting it:** the kit needs the [Modcron Node API](https://github.com/modcron/modcron-node-api) 0.5 or newer (install its jar from the [releases page](https://github.com/modcron/modcron-node-api/releases), as its README describes). The kit itself is in no Maven repository yet, and building it needs Modcron's test harness (`modcron-node-testing`), which is not public yet (see Build); the dependency snippet below names `0.1.0-SNAPSHOT`, which a build of this source installs.
+**Getting it:** the kit compiles against the [Modcron Node API](https://github.com/modcron/modcron-node-api) 0.6.0 (the version this source's pom names; another is set with `-Dmodcron.node-api.version`; install the jar from the [releases page](https://github.com/modcron/modcron-node-api/releases), as its README describes). The kit is in no Maven repository yet, and it cannot be built from outside yet: its build needs Modcron's test harness (`modcron-node-testing`), which is not public yet (Maven resolves test-scope dependencies even with the tests skipped).
 
 - **`KitHttp`**: an HTTP client for one service that keeps Modcron's *house rules* (below).
 - **`PollingTrigger`**: the skeleton of a trigger that asks a service for what is new, again and again, without losing or repeating an item.
