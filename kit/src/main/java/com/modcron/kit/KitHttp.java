@@ -393,7 +393,11 @@ public final class KitHttp implements AutoCloseable {
       int status = response.statusCode();
       Map<String, String> h = headersOf(response);
       if (status >= 400) {
-        String answer = errorAnswer(response, s);
+        ErrorAnswer read = errorAnswer(response, h, s);
+        // A web page is not the service's answer (a proxy's or a host's page at that address):
+        // it is said as such, and none of it goes into words, alarms, logs or the failure.
+        String page = read.page() ? webPage(status, read.bytes()) : null;
+        String answer = page != null ? "" : read.text();
         Duration retryAfter = retryAfter(h.get("retry-after"), answer);
         if (status == 401 && tokens != null && !tokenRefreshed && safe && attempt < maxTries) {
           tokenRefreshed = true;
@@ -402,7 +406,7 @@ public final class KitHttp implements AutoCloseable {
         }
         if (status == 429) {
           Duration wait = retryAfter != null ? retryAfter : backoff(attempt);
-          String said = said(status, answer);
+          String said = page != null ? page : said(status, answer);
           String what = said != null ? said : service + " is throttling calls (429 Too Many Requests)";
           if (attempt < maxTries && wait.compareTo(maxWait) <= 0) {
             waitThenRetry(s, wait, what, attempt);
@@ -421,13 +425,13 @@ public final class KitHttp implements AutoCloseable {
         if (gateway && safe) {
           Duration wait = retryAfter != null ? retryAfter : backoff(attempt);
           if (attempt < maxTries && wait.compareTo(maxWait) <= 0) {
-            String said = said(status, answer);
+            String said = page != null ? page : said(status, answer);
             waitThenRetry(
                 s, wait, said != null ? said : service + " answered " + statusText(status), attempt);
             continue;
           }
         }
-        throw httpError(s, r, status, retryAfter, answer, attempt);
+        throw httpError(s, r, status, retryAfter, answer, page, attempt);
       }
       MemoryLease[] lease = new MemoryLease[1];
       try (InputStream in = response.body()) {
@@ -479,10 +483,16 @@ public final class KitHttp implements AutoCloseable {
   }
 
   private CallFailed httpError(
-      Secrets s, KitRequest r, int status, Duration retryAfter, String answer, int attempt) {
+      Secrets s,
+      KitRequest r,
+      int status,
+      Duration retryAfter,
+      String answer,
+      String page,
+      int attempt) {
     boolean safe = safeToRepeat(r.method);
     String quoted = answer.isEmpty() ? "" : ": " + cut(answer, QUOTED_CHARS);
-    String said = said(status, answer);
+    String said = page != null ? page : said(status, answer);
     if (status >= 500) {
       String tries = attempt > 1 ? " (" + attempt + " tries)" : "";
       String what =
@@ -775,15 +785,63 @@ public final class KitHttp implements AutoCloseable {
     return cover;
   }
 
-  private static String errorAnswer(HttpResponse<InputStream> response, Secrets s) {
+  /**
+   * An error answer: its text (secrets blanked, cut), how many bytes it had (its Content-Length, or
+   * as many as were read, up to {@link #PAGE_COUNT_BYTES}), and whether it is a web page.
+   */
+  record ErrorAnswer(String text, long bytes, boolean page) {}
+
+  /** The most bytes of an error answer counted (and thrown away) when it gives no length. */
+  static final long PAGE_COUNT_BYTES = 1024 * 1024;
+
+  private static ErrorAnswer errorAnswer(
+      HttpResponse<InputStream> response, Map<String, String> h, Secrets s) {
     try (InputStream in = response.body()) {
       byte[] b = in.readNBytes(ERROR_ANSWER_BYTES);
+      long bytes = b.length;
+      long length = contentLength(h);
+      if (length < 0 && b.length == ERROR_ANSWER_BYTES) {
+        bytes += in.skip(PAGE_COUNT_BYTES - b.length); // counted, never kept
+      }
       String text = new String(b, StandardCharsets.UTF_8).strip().replaceAll("\\s+", " ");
       // Blanked before it is cut, so a cut never splits a secret the client knows.
-      return cut(s.scrub(text), ERROR_ANSWER_CHARS);
+      return new ErrorAnswer(
+          cut(s.scrub(text), ERROR_ANSWER_CHARS),
+          length >= 0 ? length : bytes,
+          isWebPage(h.get("content-type"), text));
     } catch (IOException e) {
-      return "";
+      return new ErrorAnswer("", 0, false);
     }
+  }
+
+  /**
+   * Whether an error answer is a web page: said so ({@code text/html}, XHTML), or HTML however
+   * labelled (it starts with {@code <!DOCTYPE html}, {@code <html}, or another tag that is not XML's
+   * own {@code <?xml}, which XML services answer with).
+   */
+  static boolean isWebPage(String contentType, String text) {
+    String type = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT);
+    if (type.contains("text/html") || type.contains("application/xhtml")) {
+      return true;
+    }
+    if (type.contains("xml") || type.contains("json")) {
+      return false;
+    }
+    String t = text.stripLeading();
+    return t.startsWith("<") && !t.startsWith("<?xml");
+  }
+
+  /** The words for a web page answered at the service's address. */
+  private String webPage(int status, long bytes) {
+    return service
+        + "'s address answered with a web page, not "
+        + service
+        + " (HTTP "
+        + status
+        + ", "
+        + String.format(Locale.ROOT, "%,d", bytes)
+        + (bytes >= PAGE_COUNT_BYTES ? " bytes or more" : " bytes")
+        + "): check the address";
   }
 
   private static String cut(String text, int chars) {

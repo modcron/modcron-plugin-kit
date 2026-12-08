@@ -142,10 +142,10 @@ class ErrorWordsTest {
 
   @Test
   void withoutWordsOrWithAReaderThatThrowsTheKitsOwnStay() {
-    service.then(Reply.of(400, "<html>no</html>"), Reply.of(400, body("x")));
+    service.then(Reply.of(400, "no such thing"), Reply.of(400, body("x")));
     try (KitHttp http = client().build()) {
       assertThatThrownBy(() -> http.send(KitRequest.get("/a")))
-          .hasMessage("Example answered 400 Bad Request: <html>no</html>");
+          .hasMessage("Example answered 400 Bad Request: no such thing");
     }
     try (KitHttp http =
         client()
