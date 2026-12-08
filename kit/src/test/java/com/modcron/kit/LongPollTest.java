@@ -244,6 +244,8 @@ class LongPollTest {
       await(() -> files.get() == 1, Duration.ofSeconds(5)); // answered, fetching the first file
       var made = h.trigger(); // waits for a and b, then polls: nothing new
       assertThat(made).isEmpty();
+      // the poll has sent both items by now; they reach the harness's output asynchronously
+      await(() -> h.received("out").size() == 2, Duration.ofSeconds(30));
       assertThat(h.received("out")).extracting(m -> m.payload().path("id").asString())
           .containsExactly("a", "b");
       assertThat(files.get()).as("each file fetched once").isEqualTo(2);
