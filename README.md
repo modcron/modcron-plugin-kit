@@ -2,6 +2,8 @@
 
 A small Java library for people writing [Modcron](https://github.com/modcron) plugins. You shade it into your plugin's jar. It gives you three things that every plugin talking to a web service needs, so you don't have to write them again:
 
+**Not usable from outside yet:** the kit needs Modcron's Node API 0.5 or newer, which is not published yet, and the kit itself is in no Maven repository (the dependency snippet below names `0.1.0-SNAPSHOT`, which you can only get by building the kit from this source once the Node API is available).
+
 - **`KitHttp`**: an HTTP client for one service that keeps Modcron's *house rules* (below).
 - **`PollingTrigger`**: the skeleton of a trigger that asks a service for what is new, again and again, without losing or repeating an item.
 - **`modcron-plugin-kit-testing`**: a stand-in service (`FakeService`), a ready-made test matrix for pollers (`PollerMatrix`) and a small-heap test helper (`SmallHeap`), for your tests.
@@ -137,7 +139,7 @@ What the kit does for you:
 ## Testing (`modcron-plugin-kit-testing`)
 
 - **`FakeService`**: a stand-in HTTP service on 127.0.0.1. Script answers per method and path (`on`, `override`), read what it got (`seen`, `trail`), hold an answer back on a clock you move (`Answer.after`), drop the connection (`dropped`), never answer (`silent`), or send a body of any size without holding it (`generated`, with or without its length). `proxy()` and `baseThroughProxy(host)` pair it with the Node API's `TestProxy`, so a test proves the calls go through the server's proxy.
-- **`PollerMatrix`**: the outage, sign-in, stuck, disabled, first-run and upgrade cases (14 rows) against your `PollingTrigger`, in a real engine. Each row breaks the poll call while a new item waits, moves the clock, mends it, and checks the alarm, the crashes and that the item was sent exactly once.
+- **`PollerMatrix`**: the outage, sign-in, stuck, disabled, first-run and upgrade cases (a row for each of these cases) against your `PollingTrigger`, in a real engine. Each row breaks the poll call while a new item waits, moves the clock, mends it, and checks the alarm, the crashes and that the item was sent exactly once.
 
   ```java
   PollerMatrix.of(ExampleIn.class)
