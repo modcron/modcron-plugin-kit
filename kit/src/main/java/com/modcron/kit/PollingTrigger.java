@@ -472,16 +472,16 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     } catch (Overloaded | ContextFull e) {
       busy(host, e);
       throw new NodeError(
-          e instanceof ContextFull f ? contextFullText(f) : "The server is busy: " + e.getMessage(),
+          e instanceof ContextFull f ? contextFullText(f) : "The server is busy: " + Why.of(e),
           e);
     } catch (TriggerDisabled | InterruptedException e) {
       throw e;
     } catch (Exception e) {
       String service = serviceName(host.config());
-      host.log().warn("Polling " + service + " failed (triggered by hand): " + e.getMessage());
+      host.log().warn("Polling " + service + " failed (triggered by hand): " + Why.of(e));
       throw e instanceof NodeError n
           ? n
-          : new NodeError("Polling " + service + " failed: " + e.getMessage(), e);
+          : new NodeError("Polling " + service + " failed: " + Why.of(e), e);
     } finally {
       pollLock.unlock();
       handDone(longPoll);
@@ -803,7 +803,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
               + " since "
               + HOUR_MINUTE.format(began)
               + " ("
-              + e.getMessage()
+              + Why.of(e)
               + "); still trying";
       host.alarm(outageText);
       host.log().error(outageText, null);
@@ -823,7 +823,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
                 + ", next in about "
                 + KitHttp.words(wait.compareTo(every) > 0 ? wait : every)
                 + "): "
-                + e.getMessage());
+                + Why.of(e));
     waitAfter(began, wait, every);
   }
 
@@ -833,7 +833,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     String alarm =
         service
             + " refused the sign-in ("
-            + e.getMessage()
+            + Why.of(e)
             + "): the service may need signing in again, or the account has no rights";
     host.alarm(alarm);
     notBefore = null; // a sign-in can come through any time: poll at the normal interval
@@ -849,7 +849,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
             + " refused the sign-in "
             + signInInARow
             + " polls in a row ("
-            + e.getMessage()
+            + Why.of(e)
             + "). Polling has stopped; sign the service in again, then reset or deploy the node.",
         e);
   }
@@ -873,7 +873,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
                 + " of "
                 + GIVE_UP_AFTER
                 + " in a row with this error): "
-                + e.getMessage());
+                + Why.of(e));
     if (sameInARow >= GIVE_UP_AFTER) {
       fail(
           host,
@@ -884,7 +884,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
               + " times in a row at "
               + at
               + " with the same error: "
-              + e.getMessage()
+              + Why.of(e)
               + ". Polling has stopped; reset or deploy the node to start it again.",
           e);
       return;
@@ -897,7 +897,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
         e instanceof ContextFull f
             ? contextFullText(f)
             : "The server is busy ("
-                + e.getMessage()
+                + Why.of(e)
                 + "): the trigger's place stays where it was, and the next poll tries again";
     host.log().warn(text);
     raise(host, text);
@@ -921,7 +921,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     return "Context is full: the trigger's place could not be saved; it stays where it was, and"
         + " the next poll tries again (items already sent are not sent again). Free room in the"
         + " context or raise modcron.context.memory. "
-        + e.getMessage();
+        + Why.of(e);
   }
 
   /**
@@ -932,7 +932,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     if (e instanceof CallFailed f) {
       return "call " + f.kind() + " " + f.status();
     }
-    String m = e.getMessage() == null ? "" : e.getMessage();
+    String m = Why.of(e) == null ? "" : Why.of(e);
     int colon = m.indexOf(':');
     return e.getClass().getName() + ": " + (colon < 0 ? m : m.substring(0, colon));
   }
@@ -994,7 +994,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       host.log()
           .warn(
               "The items sent since the place was last saved could not be noted: "
-                  + e.getMessage());
+                  + Why.of(e));
     }
   }
 }

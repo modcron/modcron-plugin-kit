@@ -37,7 +37,7 @@ public interface Tokens {
       } catch (NodeError e) {
         throw new CallFailed(
             CallFailed.Kind.UNREACHABLE,
-            "Could not get a token for the service '" + service + "' now: " + e.getMessage(),
+            "Could not get a token for the service '" + service + "' now: " + Why.of(e),
             0,
             null,
             false,

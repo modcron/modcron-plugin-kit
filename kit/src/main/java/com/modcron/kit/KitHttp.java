@@ -279,7 +279,7 @@ public final class KitHttp implements AutoCloseable {
       } catch (IllegalStateException notHere) {
         throw new IllegalStateException(
             "This client cannot wait here ("
-                + notHere.getMessage()
+                + Why.of(notHere)
                 + "): a trigger gives it a wait of its own with waits(...), such as"
                 + " PollingTrigger.waits()",
             notHere);
@@ -340,7 +340,7 @@ public final class KitHttp implements AutoCloseable {
     try {
       uri = base.resolve(r.path, r.query);
     } catch (IllegalArgumentException e) {
-      throw failed(s, CallFailed.Kind.NOT_ON_SERVICE, e.getMessage(), 0, null, false, "");
+      throw failed(s, CallFailed.Kind.NOT_ON_SERVICE, Why.of(e), 0, null, false, "");
     }
     boolean safe = safeToRepeat(r.method);
     long cap = r.attachment ? attachmentCap : answerCap;
@@ -900,7 +900,7 @@ public final class KitHttp implements AutoCloseable {
 
   /** The words of an I/O failure, without the stack of causes. */
   private static String cause(Throwable e) {
-    String m = e.getMessage();
+    String m = Why.of(e);
     if (m == null || m.isBlank()) {
       Throwable c = e.getCause();
       m = c != null && c.getMessage() != null ? c.getMessage() : "";
