@@ -434,6 +434,7 @@ public final class KitHttp implements AutoCloseable {
         throw httpError(s, r, status, retryAfter, answer, page, attempt);
       }
       MemoryLease[] lease = new MemoryLease[1];
+      String sent = "The " + r.method + " request to " + service;
       try (InputStream in = response.body()) {
         // a HEAD answer says the length its GET would have, and has no body; neither has a 204 or a 304
         long length = r.method.equals("HEAD") || status == 204 || status == 304 ? 0 : contentLength(h);
@@ -442,9 +443,41 @@ public final class KitHttp implements AutoCloseable {
         }
         lease[0] = first(length, limit);
         byte[] body = read(in, length, cap, lease, s, r.attachment, status, limit);
-        KitAnswer a = new KitAnswer(status, h, body, lease[0], service);
+        KitAnswer a = new KitAnswer(status, h, body, lease[0], service, safe ? null : sent);
         lease[0] = null;
         return a;
+      } catch (CallFailed e) {
+        if (safe || e.kind() != CallFailed.Kind.TOO_LARGE) {
+          throw e;
+        }
+        // sent, and the answer is too large to read: it may have been carried out
+        throw failed(
+            s,
+            CallFailed.Kind.TOO_LARGE,
+            CallFailed.sentWords(
+                sent,
+                "it is larger than "
+                    + megabytes(cap)
+                    + ", the most this node reads"
+                    + (r.attachment ? " as an attachment" : "")),
+            status,
+            null,
+            true,
+            "");
+      } catch (com.modcron.node.Overloaded e) {
+        if (safe) {
+          throw e;
+        }
+        // sent, and no working memory to read the answer: not "busy, try later" (that would send
+        // it again), but that it may have been carried out
+        throw failed(
+            s,
+            CallFailed.Kind.TOO_LARGE,
+            CallFailed.sentWords(sent, "no working memory to read it now: " + e.getMessage()),
+            status,
+            null,
+            true,
+            "");
       } catch (IOException e) {
         String what = "The answer from " + service + " broke off: " + cause(e);
         if (safe && attempt < maxTries) {
@@ -454,7 +487,9 @@ public final class KitHttp implements AutoCloseable {
         throw failed(
             s,
             CallFailed.Kind.NO_ANSWER,
-            what + (safe ? realRun(CallFailed.Kind.NO_ANSWER, null, true) : NOT_REPEATED),
+            safe
+                ? what + realRun(CallFailed.Kind.NO_ANSWER, null, true)
+                : CallFailed.sentWords(sent, "the connection broke: " + cause(e)),
             status,
             null,
             !safe,

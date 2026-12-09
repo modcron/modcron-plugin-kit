@@ -25,8 +25,17 @@ public final class KitAnswer implements AutoCloseable {
   private byte[] body;
   private boolean parsed;
 
+  /** What was sent, as a subject, when it is not safe to send again; else null. */
+  private final String sent;
+
   KitAnswer(
-      int status, Map<String, String> headers, byte[] body, MemoryLease lease, String service) {
+      int status,
+      Map<String, String> headers,
+      byte[] body,
+      MemoryLease lease,
+      String service,
+      String sent) {
+    this.sent = sent;
     this.status = status;
     this.headers = headers;
     this.body = body;
@@ -84,12 +93,24 @@ public final class KitAnswer implements AutoCloseable {
       return JsonNodeFactory.instance.missingNode();
     }
     if (!parsed) {
-      lease.grow(MemoryEstimate.jsonText(b.length));
+      try {
+        lease.grow(MemoryEstimate.jsonText(b.length));
+      } catch (com.modcron.node.Overloaded e) {
+        if (sent == null) {
+          throw e;
+        }
+        throw CallFailed.sentButUnread(
+            CallFailed.Kind.TOO_LARGE, sent, "no working memory to read it now: " + e.getMessage(), status, null);
+      }
       parsed = true;
     }
     try {
       return KitHttp.JSON.readTree(b);
     } catch (RuntimeException e) {
+      if (sent != null) {
+        throw CallFailed.sentButUnread(
+            CallFailed.Kind.NOT_JSON, sent, "it is not JSON (" + contentType() + ")", status, null);
+      }
       throw new CallFailed(
           CallFailed.Kind.NOT_JSON,
           "The answer from " + service + " is not JSON (" + contentType() + ")",

@@ -46,6 +46,30 @@ public final class CallFailed extends NodeError {
     }
   }
 
+  /**
+   * The words for a call that was sent and whose answer then could not be read (too large for the
+   * working memory, the connection broke, it did not parse): the request may have been carried
+   * out, so the words say to check before sending it again. For a plugin's own protocols too.
+   *
+   * @param sent what was sent, as a subject, e.g. "The POST request to Example"
+   * @param reason why the answer could not be read, e.g. "it is larger than 10 MB"
+   */
+  public static String sentWords(String sent, String reason) {
+    return sent
+        + " was sent and may have been carried out; its answer could not be read ("
+        + reason
+        + "); check before sending it again";
+  }
+
+  /**
+   * A failure in {@link #sentWords} words, {@link #mayHaveBeenCarriedOut()} true. The words are
+   * used as given: blank any secret in {@code sent} and {@code reason} first.
+   */
+  public static CallFailed sentButUnread(
+      Kind kind, String sent, String reason, int status, Throwable cause) {
+    return new CallFailed(kind, sentWords(sent, reason), status, null, true, "", cause);
+  }
+
   private final Kind kind;
   private final int status;
   private final Duration retryAfter;
