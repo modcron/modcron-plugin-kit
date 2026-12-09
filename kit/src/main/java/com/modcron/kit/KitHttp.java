@@ -315,10 +315,15 @@ public final class KitHttp implements AutoCloseable {
     return secrets.scrub(text);
   }
 
-  /** Whether a method is safe to send twice: GET, HEAD, PUT, DELETE and OPTIONS. */
+  /**
+   * Whether a method is sent again once the request may have reached the service: GET and HEAD
+   * only. PUT and DELETE are not, by their method alone (a lost answer does not say whether it was
+   * carried out, and the service may have changed since); a request opts in with {@link
+   * KitRequest#idempotent()} or {@link KitRequest#readOnly()}.
+   */
   public static boolean safeToRepeat(String method) {
     return switch (method.toUpperCase(Locale.ROOT)) {
-      case "GET", "HEAD", "PUT", "DELETE", "OPTIONS" -> true;
+      case "GET", "HEAD" -> true;
       default -> false;
     };
   }
@@ -342,7 +347,7 @@ public final class KitHttp implements AutoCloseable {
     } catch (IllegalArgumentException e) {
       throw failed(s, CallFailed.Kind.NOT_ON_SERVICE, Why.of(e), 0, null, false, "");
     }
-    boolean safe = safeToRepeat(r.method);
+    boolean safe = r.safeToRepeat();
     long cap = r.attachment ? attachmentCap : answerCap;
     Duration limit = r.timeout != null ? r.timeout : timeout;
     boolean tokenRefreshed = false;
@@ -558,7 +563,7 @@ public final class KitHttp implements AutoCloseable {
       String answer,
       String page,
       int attempt) {
-    boolean safe = safeToRepeat(r.method);
+    boolean safe = r.safeToRepeat();
     String quoted = answer.isEmpty() ? "" : ": " + cut(answer, QUOTED_CHARS);
     String said = page != null ? page : said(status, answer);
     if (status >= 500) {
@@ -1150,9 +1155,10 @@ public final class KitHttp implements AutoCloseable {
     /**
      * Whether the node is being simulated: then each call is tried once, and a throttled,
      * unreachable or busy service is said in words in its error, with what a real run would do.
-     * {@link KitHttp#of} takes it from {@code host.simulating()}; here for the kit's own tests.
+     * {@link KitHttp#of} takes it from {@code host.simulating()}; set it here for a client made
+     * with {@link KitHttp#builder}, so it says "a real run would…" in its own words.
      */
-    Builder simulating(boolean simulating) {
+    public Builder simulating(boolean simulating) {
       this.simulating = simulating;
       return this;
     }

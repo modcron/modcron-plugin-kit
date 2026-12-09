@@ -27,6 +27,7 @@ public final class KitRequest {
   long streamLength = -1;
   String contentType;
   boolean attachment;
+  boolean repeatable;
   Duration timeout;
 
   private KitRequest(String method, String path) {
@@ -42,10 +43,12 @@ public final class KitRequest {
     return new KitRequest("HEAD", path);
   }
 
+  /** A PUT: never sent again once it may have reached the service, unless marked {@link #idempotent()}. */
   public static KitRequest put(String path) {
     return new KitRequest("PUT", path);
   }
 
+  /** A DELETE: never sent again once it may have reached the service, unless marked {@link #idempotent()}. */
   public static KitRequest delete(String path) {
     return new KitRequest("DELETE", path);
   }
@@ -60,7 +63,7 @@ public final class KitRequest {
     return new KitRequest("PATCH", path);
   }
 
-  /** Any method; only GET, HEAD, PUT, DELETE and OPTIONS are ever sent twice. */
+  /** Any method; once it may have reached the service only GET and HEAD are sent again, unless marked. */
   public static KitRequest method(String method, String path) {
     return new KitRequest(method, path);
   }
@@ -170,10 +173,31 @@ public final class KitRequest {
   }
 
   /**
-   * Whether sending it twice has the same effect as sending it once, by its method: GET, HEAD, PUT,
-   * DELETE and OPTIONS are; POST, PATCH and any other method are not.
+   * Marks a request that changes nothing, though its method is not GET or HEAD (a POST that searches,
+   * a query, a "list tools"): it may be sent again after a lost connection or a 502, 503 or 504, and
+   * an answer that cannot be read has plain words, not "may have been carried out".
+   */
+  public KitRequest readOnly() {
+    this.repeatable = true;
+    return this;
+  }
+
+  /**
+   * Marks a request that may be sent twice with the effect of once (a PUT that sets a value, a
+   * DELETE of a name, a part of an upload that the service takes again): it is sent again after a
+   * lost connection or a 502, 503 or 504. The kit never decides this by the method alone.
+   */
+  public KitRequest idempotent() {
+    this.repeatable = true;
+    return this;
+  }
+
+  /**
+   * Whether the kit may send it again once it may have reached the service: GET and HEAD, and a
+   * request marked {@link #readOnly()} or {@link #idempotent()}. POST, PATCH, PUT, DELETE and any
+   * other method are not, unless marked.
    */
   public boolean safeToRepeat() {
-    return KitHttp.safeToRepeat(method);
+    return repeatable || KitHttp.safeToRepeat(method);
   }
 }
