@@ -120,7 +120,7 @@ class BodyTimeTest {
               @Override
               public void grow(long more) {}
 
-              @Override
+              // Node API 0.7's grow(more, wait); not marked @Override so this also compiles on 0.6
               public void grow(long more, Duration w) {}
 
               @Override
