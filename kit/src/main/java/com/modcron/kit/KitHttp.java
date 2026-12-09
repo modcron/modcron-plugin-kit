@@ -348,7 +348,7 @@ public final class KitHttp implements AutoCloseable {
     boolean tokenRefreshed = false;
     for (int attempt = 1; ; attempt++) {
       String token = null;
-      HttpRequest.Builder b = HttpRequest.newBuilder(uri).timeout(limit);
+      HttpRequest.Builder b = HttpRequest.newBuilder(uri); // no whole-call timeout: it would cut a steady body
       headers.forEach(b::header);
       r.headers.forEach(b::header);
       if (tokens != null) {
@@ -362,7 +362,7 @@ public final class KitHttp implements AutoCloseable {
       b.method(r.method, publisher(r));
       HttpResponse<InputStream> response;
       try {
-        response = client.send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
+        response = start(b.build(), limit);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         throw failed(
@@ -393,7 +393,7 @@ public final class KitHttp implements AutoCloseable {
       int status = response.statusCode();
       Map<String, String> h = headersOf(response);
       if (status >= 400) {
-        ErrorAnswer read = errorAnswer(response, h, s);
+        ErrorAnswer read = errorAnswer(new IdleBody(response.body(), limit), h, s);
         // A web page is not the service's answer (a proxy's or a host's page at that address):
         // it is said as such, and none of it goes into words, alarms, logs or the failure.
         String page = read.page() ? webPage(status, read.bytes(), read.atLeast()) : null;
@@ -435,7 +435,7 @@ public final class KitHttp implements AutoCloseable {
       }
       MemoryLease[] lease = new MemoryLease[1];
       String sent = "The " + r.method + " request to " + service;
-      try (InputStream in = response.body()) {
+      try (InputStream in = new IdleBody(response.body(), limit)) {
         // a HEAD answer says the length its GET would have, and has no body; neither has a 204 or a 304
         long length = r.method.equals("HEAD") || status == 204 || status == 304 ? 0 : contentLength(h);
         if (length > cap) {
@@ -479,7 +479,10 @@ public final class KitHttp implements AutoCloseable {
             true,
             "");
       } catch (IOException e) {
-        String what = "The answer from " + service + " broke off: " + cause(e);
+        String what =
+            e instanceof HttpTimeoutException
+                ? "The answer from " + service + " stopped coming: no more of it came for " + words(limit)
+                : "The answer from " + service + " broke off: " + cause(e);
         if (safe && attempt < maxTries) {
           waitThenRetry(s, backoff(attempt), what, attempt);
           continue;
@@ -489,7 +492,11 @@ public final class KitHttp implements AutoCloseable {
             CallFailed.Kind.NO_ANSWER,
             safe
                 ? what + realRun(CallFailed.Kind.NO_ANSWER, null, true)
-                : CallFailed.sentWords(sent, "the connection broke: " + cause(e)),
+                : CallFailed.sentWords(
+                    sent,
+                    e instanceof HttpTimeoutException
+                        ? "no more of it came for " + words(limit)
+                        : "the connection broke: " + cause(e)),
             status,
             null,
             !safe,
@@ -499,6 +506,31 @@ public final class KitHttp implements AutoCloseable {
           lease[0].close();
         }
       }
+    }
+  }
+
+  /**
+   * Sends the request and waits for the answer's start (status and headers) for the time limit;
+   * the body is not bound by it (see {@link IdleBody}): the JDK's request timeout would cut a long
+   * download that keeps moving.
+   */
+  private HttpResponse<InputStream> start(HttpRequest request, Duration limit)
+      throws IOException, InterruptedException {
+    var call = client.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
+    try {
+      return call.get(limit.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS);
+    } catch (java.util.concurrent.TimeoutException e) {
+      call.cancel(true);
+      throw new HttpTimeoutException("request timed out");
+    } catch (InterruptedException e) {
+      call.cancel(true);
+      throw e;
+    } catch (java.util.concurrent.ExecutionException e) {
+      Throwable c = e.getCause();
+      if (c instanceof IOException io) {
+        throw io;
+      }
+      throw new IOException(c == null ? e.getMessage() : c.getMessage(), c);
     }
   }
 
@@ -831,9 +863,8 @@ public final class KitHttp implements AutoCloseable {
   /** The most bytes of an error answer counted (and thrown away) when it gives no length. */
   static final long PAGE_COUNT_BYTES = 1024 * 1024;
 
-  private static ErrorAnswer errorAnswer(
-      HttpResponse<InputStream> response, Map<String, String> h, Secrets s) {
-    try (InputStream in = response.body()) {
+  private static ErrorAnswer errorAnswer(InputStream body, Map<String, String> h, Secrets s) {
+    try (InputStream in = body) {
       byte[] b = in.readNBytes(ERROR_ANSWER_BYTES);
       long bytes = b.length;
       long length = contentLength(h);
