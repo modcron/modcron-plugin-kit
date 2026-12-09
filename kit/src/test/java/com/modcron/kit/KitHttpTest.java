@@ -57,6 +57,69 @@ class KitHttpTest {
   }
 
   @Test
+  void aHeadThatSaysALengthIsAnsweredAtOnceWithNoBodyReadAndNoRetry() throws Exception {
+    // a raw server: the JDK's own would write Content-Length: 0 for a HEAD
+    var calls = new java.util.concurrent.atomic.AtomicInteger();
+    try (ServerSocket raw = new ServerSocket(0, 5, java.net.InetAddress.getLoopbackAddress())) {
+      Thread t =
+          Thread.ofVirtual()
+              .start(
+                  () -> {
+                    try {
+                      while (true) {
+                        try (var c = raw.accept()) {
+                          var in = c.getInputStream();
+                          int n = 0;
+                          while (n < 4) { // to the blank line ending the request head
+                            int b = in.read();
+                            if (b < 0) break;
+                            n = b == (n % 2 == 0 ? '\r' : '\n') ? n + 1 : 0;
+                          }
+                          calls.incrementAndGet();
+                          c.getOutputStream()
+                              .write(
+                                  "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nX-Tag: t1\r\n\r\n"
+                                      .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                          c.getOutputStream().flush();
+                        }
+                      }
+                    } catch (java.io.IOException e) {
+                      // closed
+                    }
+                  });
+      try (KitHttp http =
+              KitHttp.builder(HttpClient.newBuilder(), "http://127.0.0.1:" + raw.getLocalPort())
+                  .service("Example")
+                  .waits(waits::add)
+                  .log(new Lines(lines))
+                  .build();
+          KitAnswer a = http.send(KitRequest.head("/thing"))) {
+        assertThat(a.status()).isEqualTo(200);
+        assertThat(a.text()).isEmpty();
+        assertThat(a.header("x-tag")).isEqualTo("t1");
+      }
+      assertThat(calls.get()).as("one call, no retry").isEqualTo(1);
+      assertThat(waits).isEmpty();
+      t.interrupt();
+    }
+  }
+
+  @Test
+  void a204And304AnswerAtOnceWithNoBodyReadAndNoRetry() throws Exception {
+    for (int status : new int[] {204, 304}) {
+      service.then(Reply.of(status, ""));
+      int before = service.asked().size();
+      try (KitHttp http = client().build();
+          KitAnswer a = http.send(KitRequest.get("/thing"))) {
+        assertThat(a.status()).isEqualTo(status);
+        assertThat(a.text()).isEmpty();
+      }
+      assertThat(service.asked()).as(status + ": one call").hasSize(before + 1);
+    }
+    assertThat(waits).isEmpty();
+  }
+
+  @Test
   void aPostIsNeverSentAgainAfterA5xx() {
     for (int status : new int[] {500, 502, 503, 504}) {
       service.then(Reply.of(status, "oops"));

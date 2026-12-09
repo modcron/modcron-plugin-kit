@@ -435,7 +435,8 @@ public final class KitHttp implements AutoCloseable {
       }
       MemoryLease[] lease = new MemoryLease[1];
       try (InputStream in = response.body()) {
-        long length = contentLength(h);
+        // a HEAD answer says the length its GET would have, and has no body; neither has a 204 or a 304
+        long length = r.method.equals("HEAD") || status == 204 || status == 304 ? 0 : contentLength(h);
         if (length > cap) {
           throw tooLarge(s, cap, r.attachment, status);
         }
