@@ -46,12 +46,19 @@ import tools.jackson.databind.json.JsonMapper;
  * trusts what the server trusts; the kit never replaces the proxy, its sign-in or the trust.
  *
  * <ul>
- *   <li><b>No resend once sent.</b> A POST or PATCH (any method but GET, HEAD, PUT, DELETE and
- *       OPTIONS) is never sent again once it may have reached the service: after a timeout, a lost
- *       connection or a 5xx its error says it may or may not have been carried out. It is sent
- *       again only when it provably never arrived (the connection was never made) or the service
- *       said it did nothing (429). GET, HEAD, PUT, DELETE and OPTIONS are also sent again after
- *       502, 503 or 504 and after a timeout or a lost connection.
+ *   <li><b>No resend once sent.</b> Only GET, HEAD and OPTIONS, and a request marked {@link
+ *       KitRequest#readOnly()} or {@link KitRequest#idempotent()}, are sent again once they may
+ *       have reached the service; any other (POST, PATCH, PUT, DELETE) is not: after a timeout, a
+ *       lost connection or a 5xx its error says it may or may not have been carried out. Any
+ *       request is sent again when it provably never arrived (the connection was never made) or
+ *       the service said it did nothing (429). A request that may be sent again is also sent
+ *       again after 502, 503 or 504 and after a timeout or a lost connection.
+ *   <li><b>Java's own repeat of a read.</b> When a service drops the connection with no answer,
+ *       Java's HTTP client itself sends a GET or a HEAD again, up to 5 attempts within moments,
+ *       inside each of the kit's tries (so a service that always drops sees up to
+ *       {@link #MAX_TRIES} times 5). That is a setting of the JVM, shared with redirects, and
+ *       cannot be switched off for one client. It never sends any other method again, so the rule
+ *       above holds for every write.
  *   <li><b>Throttling.</b> A 429 is tried again after the time Retry-After says, else 1, 2, 4 …
  *       seconds; each wait is at most {@link #MAX_WAIT}, with at most {@link #MAX_TRIES} tries in
  *       all. A service that asks for a longer wait is not tried again at once: the error says how
