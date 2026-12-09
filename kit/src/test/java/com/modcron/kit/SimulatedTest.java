@@ -36,6 +36,47 @@ class SimulatedTest {
     }
   }
 
+  /** As {@link Call}, but from a client builder of its own (a pinned sslContext, say). */
+  @NodeType(id = "kit-simulated-own-builder", name = "Kit call, own builder", category = "general")
+  public static class OwnBuilder implements ProcessNode<Call.Config> {
+    @Override
+    public Outputs onMessage(Message in, NodeHost<Call.Config> host) throws NodeError {
+      try (KitHttp http =
+              KitHttp.of(host, java.net.http.HttpClient.newBuilder(), host.config().base())
+                  .service("Example")
+                  .waits(d -> {})
+                  .build();
+          KitAnswer a = http.send(KitRequest.get("/items"))) {
+        return Outputs.to(
+            "out", in.withPayload(host.json().stringNode(http.simulating() + " " + a.status())));
+      }
+    }
+  }
+
+  @Test
+  void aClientFromABuilderOfItsOwnKeepsTheHostsSimulatedAndWords() throws Exception {
+    try (StandIn service = new StandIn();
+        NodeHarness h =
+            NodeHarness.of(OwnBuilder.class)
+                .config(Map.of("base", service.base()))
+                .simulating(true)
+                .start()) {
+      service.then(Reply.of(503, "down"), Reply.of(200, "{}"));
+      h.send("{}");
+      assertThat(h.nextError().error().what())
+          .isEqualTo("Example answered 503 Service Unavailable: down; a real run would try again");
+      assertThat(service.asked()).hasSize(1);
+    }
+    try (StandIn service = new StandIn();
+        NodeHarness h =
+            NodeHarness.of(OwnBuilder.class).config(Map.of("base", service.base())).start()) {
+      service.then(Reply.of(503, "down"), Reply.of(200, "{}"));
+      h.send("{}");
+      assertThat(h.next("out").payload().asString()).isEqualTo("false 200");
+      assertThat(service.asked()).hasSize(2);
+    }
+  }
+
   @Test
   void aSimulatedNodesClientTriesOnceAndSaysWhatARealRunWouldDo() throws Exception {
     try (StandIn service = new StandIn();

@@ -21,6 +21,12 @@ public final class CallFailed extends NodeError {
      * The service could not be reached: nothing was sent (refused, no such host, connect timeout).
      */
     UNREACHABLE,
+    /**
+     * The service's certificate is not trusted, or does not match its address; the handshake failed
+     * and nothing was sent. Never tried again (it would fail the same way): the certificate or the
+     * server's trust is to be changed. Not an outage.
+     */
+    CERTIFICATE,
     /** Sent, but no whole answer came: the time limit passed, or the connection was lost. */
     NO_ANSWER,
     /** 429: the service asked us to slow down; it did nothing. */

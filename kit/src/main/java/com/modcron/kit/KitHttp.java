@@ -253,6 +253,20 @@ public final class KitHttp implements AutoCloseable {
     return of(host, host.httpClient(trust), trust, baseAddress);
   }
 
+  /**
+   * As {@link #of(NodeHost, String)}, from a client builder of your own (a pinned {@code
+   * sslContext}, say): the client gets a JDK client of its own, shut down at {@link #close}, not the
+   * plugin's shared one; it keeps the host's working memory, log, clock, waits and "simulated". The
+   * server's proxy and trust apply only as far as your builder keeps them: the kit never replaces
+   * them, and a builder that sets its own {@code sslContext} decides whom to trust, so use it only
+   * for a service whose certificate you pin.
+   *
+   * @throws IllegalArgumentException in words if the base address is not one
+   */
+  public static Builder of(NodeHost<?> host, HttpClient.Builder client, String baseAddress) {
+    return of(host, client, null, baseAddress);
+  }
+
   private static Builder of(
       NodeHost<?> host, HttpClient.Builder client, TlsTrust trust, String baseAddress) {
     // The host's own wait, unless the caller gives one: the engine has one host class for every
@@ -316,14 +330,14 @@ public final class KitHttp implements AutoCloseable {
   }
 
   /**
-   * Whether a method is sent again once the request may have reached the service: GET and HEAD
-   * only. PUT and DELETE are not, by their method alone (a lost answer does not say whether it was
+   * Whether a method is sent again once the request may have reached the service: GET, HEAD and
+   * OPTIONS, which change nothing. PUT and DELETE are not, by their method alone (a lost answer does not say whether it was
    * carried out, and the service may have changed since); a request opts in with {@link
    * KitRequest#idempotent()} or {@link KitRequest#readOnly()}.
    */
   public static boolean safeToRepeat(String method) {
     return switch (method.toUpperCase(Locale.ROOT)) {
-      case "GET", "HEAD" -> true;
+      case "GET", "HEAD", "OPTIONS" -> true;
       default -> false;
     };
   }
@@ -379,10 +393,18 @@ public final class KitHttp implements AutoCloseable {
             false,
             "");
       } catch (IOException e) {
-        boolean neverSent = neverConnected(e);
-        CallFailed.Kind kind = neverSent ? CallFailed.Kind.UNREACHABLE : CallFailed.Kind.NO_ANSWER;
-        String what = neverSent ? unreachable(e) : noAnswer(e, limit, safe);
-        if ((neverSent || safe) && attempt < maxTries) {
+        boolean certificate = certificateProblem(e);
+        boolean neverSent = certificate || neverConnected(e) || handshakeFailed(e);
+        CallFailed.Kind kind =
+            certificate
+                ? CallFailed.Kind.CERTIFICATE
+                : neverSent ? CallFailed.Kind.UNREACHABLE : CallFailed.Kind.NO_ANSWER;
+        String what =
+            certificate
+                ? certificateWords(e)
+                : neverSent ? unreachable(e) : noAnswer(e, limit, safe);
+        // a certificate that is not trusted fails the same way every time: never tried again
+        if (!certificate && (neverSent || safe) && attempt < maxTries) {
           waitThenRetry(s, backoff(attempt), what, attempt);
           continue;
         }
@@ -955,6 +977,56 @@ public final class KitHttp implements AutoCloseable {
     } catch (NumberFormatException e) {
       return -1;
     }
+  }
+
+  /**
+   * Whether the failure is the service's certificate: not trusted (no path to a trusted authority,
+   * expired, not yet valid) or not for this address. Decided from the causes' types, before they are
+   * dropped from the failure, never from core's words.
+   */
+  static boolean certificateProblem(Throwable e) {
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      if (t instanceof java.security.cert.CertificateException
+          || t instanceof java.security.cert.CertPathValidatorException
+          || t instanceof javax.net.ssl.SSLPeerUnverifiedException) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether the TLS handshake failed: it comes before any byte of the request, so nothing was sent.
+   * An {@code SSLHandshakeException}, or the plain {@code SSLException} the JDK throws when the
+   * server does not speak TLS ("Unrecognized SSL message, plaintext connection?") or refuses the
+   * hello with a fatal alert. Any other {@code SSLException} may come after the request went, so it
+   * is not counted.
+   */
+  static boolean handshakeFailed(Throwable e) {
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      if (t instanceof javax.net.ssl.SSLHandshakeException) {
+        return true;
+      }
+      if (t instanceof javax.net.ssl.SSLException) {
+        String m = t.getMessage() == null ? "" : t.getMessage();
+        if (m.contains("Unrecognized SSL message")
+            || m.contains("Unsupported or unrecognized SSL message")
+            || m.contains("handshake_failure")
+            || m.contains("protocol_version")
+            || m.contains("unrecognized_name")) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private String certificateWords(IOException e) {
+    return "The certificate of "
+        + service
+        + " is not trusted or does not match its address: "
+        + cause(e)
+        + " (nothing was sent)";
   }
 
   /** Whether the connection was never made, so nothing of the request was sent. */
