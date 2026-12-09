@@ -59,10 +59,22 @@ class SentOnceTest {
   }
 
   @Test
-  void aReadIsSentAgainByTheKitWithWaitsAndByJavaWithin() throws Exception {
-    int sent = sentFor(KitRequest.get("/thing"));
-    // the kit's own tries (at most MAX_TRIES, each after a wait), each of which Java may send up to 5 times
-    assertThat(sent).isBetween(KitHttp.MAX_TRIES, KitHttp.MAX_TRIES * 5);
+  void aReadLostOnTheConnectionIsTheKitsLastTryBecauseJavaSentItAgainItself() throws Exception {
+    for (KitRequest r : new KitRequest[] {KitRequest.get("/thing"), KitRequest.head("/thing")}) {
+      int sent = sentFor(r);
+      // Java's own repeat (at most 5 attempts), and no more tries of the kit's after it
+      assertThat(sent).as(r.method()).isBetween(1, 5);
+      assertThat(waits).as(r.method()).isEmpty();
+    }
+  }
+
+  @Test
+  void aReadThatTimedOutIsStillTriedAgainByTheKitWithWaits() throws Exception {
+    for (int i = 0; i < 10; i++) service.then(Reply.silent());
+    try (KitHttp http = client().timeout(Duration.ofMillis(300)).build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/thing"))).isInstanceOf(CallFailed.class);
+    }
+    assertThat(service.asked().size()).isEqualTo(KitHttp.MAX_TRIES);
     assertThat(waits).hasSize(KitHttp.MAX_TRIES - 1);
   }
 }

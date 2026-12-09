@@ -55,10 +55,11 @@ import tools.jackson.databind.json.JsonMapper;
  *       again after 502, 503 or 504 and after a timeout or a lost connection.
  *   <li><b>Java's own repeat of a read.</b> When a service drops the connection with no answer,
  *       Java's HTTP client itself sends a GET or a HEAD again, up to 5 attempts within moments,
- *       inside each of the kit's tries (so a service that always drops sees up to
- *       {@link #MAX_TRIES} times 5). That is a setting of the JVM, shared with redirects, and
- *       cannot be switched off for one client. It never sends any other method again, so the rule
- *       above holds for every write.
+ *       so a GET or HEAD lost on the connection is the kit's last try for that call (a service
+ *       that always drops is asked at most 5 times, not {@link #MAX_TRIES} times 5; a time-out
+ *       is not that case and is tried again as usual). That is a setting of the JVM, shared with
+ *       redirects, and cannot be switched off for one client. Java never sends any other method
+ *       again, so the rule above holds for every write.
  *   <li><b>Throttling.</b> A 429 is tried again after the time Retry-After says, else 1, 2, 4 …
  *       seconds; each wait is at most {@link #MAX_WAIT}, with at most {@link #MAX_TRIES} tries in
  *       all. A service that asks for a longer wait is not tried again at once: the error says how
@@ -411,7 +412,14 @@ public final class KitHttp implements AutoCloseable {
                 ? certificateWords(e)
                 : neverSent ? unreachable(e) : noAnswer(e, limit, safe);
         // a certificate that is not trusted fails the same way every time: never tried again
-        if (!certificate && (neverSent || safe) && attempt < maxTries) {
+        // a GET or HEAD lost on the connection was already sent again by Java's own client (up to
+        // 5 attempts within moments): that is this call's last try, so a service that drops the
+        // connection is not asked 5 times 5
+        boolean javaSentItAgain =
+            !neverSent
+                && !(e instanceof java.net.http.HttpTimeoutException)
+                && ("GET".equals(r.method) || "HEAD".equals(r.method));
+        if (!certificate && (neverSent || safe) && !javaSentItAgain && attempt < maxTries) {
           waitThenRetry(s, backoff(attempt), what, attempt);
           continue;
         }
