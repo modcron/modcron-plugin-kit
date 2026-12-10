@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.modcron.kit.StandIn.Reply;
 import com.modcron.node.MemoryLease;
+import com.modcron.node.MemoryEstimate;
 import com.modcron.node.NodeMemory;
 import com.modcron.node.Overloaded;
 import java.net.ServerSocket;
@@ -525,7 +526,9 @@ class KitHttpTest {
       try (KitAnswer a = http.send(KitRequest.get("/x"))) {
         assertThat(memory.held).isEqualTo(13 + 16);
         a.json();
-        assertThat(memory.held).isEqualTo(13 + 16 + 6 * 13 + 64);
+        // what the parsed tree takes is the Node API's estimate for 13 characters of JSON text, whatever
+        // factor it uses (it was six times, it is twelve): the kit follows it, never a number of its own
+        assertThat(memory.held).isEqualTo(13 + 16 + MemoryEstimate.jsonText(13));
       }
       assertThat(memory.held).isZero();
       try (KitAnswer a = http.send(KitRequest.get("/x"))) {
