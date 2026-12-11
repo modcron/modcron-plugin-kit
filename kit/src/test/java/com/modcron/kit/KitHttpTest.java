@@ -599,6 +599,7 @@ class KitHttpTest {
     long largestAlone;
     final List<Long> alone = new ArrayList<>();
     boolean waited;
+    Duration waitedFor;
 
     Share(long share) {
       this.share = share;
@@ -648,6 +649,7 @@ class KitHttpTest {
     @Override
     public MemoryLease reserve(long bytes, Duration wait) {
       waited = true;
+      waitedFor = wait;
       return reserve(bytes);
     }
   }
@@ -710,6 +712,39 @@ class KitHttpTest {
     assertThat(share.waited).isFalse();
     assertThat(share.alone).isEmpty();
     assertThat(share.held).isEqualTo(2L * 1024 * 1024); // the call gave back all it took
+    mine.close();
+  }
+
+  /**
+   * The contrast to the test above: the same setup (the caller holds 2 MiB of a 4 MiB share, a 3 MiB
+   * answer of unknown length), without {@code holding()}: the call asks the server to wait for room
+   * for the call's whole time limit, which is what two callers that each hold rows do to each other.
+   */
+  @Test
+  void theSameCallWithoutHoldingAsksToWaitForRoomForTheWholeTimeLimit() {
+    Share share = new Share(4L * 1024 * 1024);
+    MemoryLease mine = share.reserve(2L * 1024 * 1024);
+    service.then(Reply.chunked(3L * 1024 * 1024));
+    Duration limit = Duration.ofSeconds(7);
+    try (KitHttp http = client().memory(share).timeout(limit).build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/big"))).isInstanceOf(Overloaded.class);
+    }
+    assertThat(share.waited).isTrue();
+    assertThat(share.waitedFor).isEqualTo(limit);
+    mine.close();
+  }
+
+  @Test
+  void aCallMadeWhileHoldingMemoryAsksToWaitForNothingWhateverTheTimeLimit() {
+    Share share = new Share(4L * 1024 * 1024);
+    MemoryLease mine = share.reserve(2L * 1024 * 1024);
+    service.then(Reply.chunked(3L * 1024 * 1024));
+    try (KitHttp http = client().memory(share).timeout(Duration.ofSeconds(7)).build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/big").holding()))
+          .isInstanceOf(Overloaded.class);
+    }
+    assertThat(share.waited).isFalse();
+    assertThat(share.waitedFor).isNull();
     mine.close();
   }
 
