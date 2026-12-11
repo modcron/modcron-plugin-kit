@@ -134,7 +134,7 @@ public final class SmallServer implements AutoCloseable {
 
   /**
    * A service the nodes can name, as on a server: its settings in the configuration and its secret
-   * fields (a token, a password) given to the nodes as from the server's secrets store, and blanked
+   * fields (a token, a password) given to the nodes as from the server's encrypted secrets file, and blanked
    * in log lines. Its record class must be one given to {@link #start}.
    *
    * @throws IllegalArgumentException in words if its type was not given to {@link #start}
