@@ -202,6 +202,7 @@ public final class KitHttp implements AutoCloseable {
   private final Secrets secrets;
   private final NodeMemory memory;
   private final boolean simulating;
+  private final boolean holding;
   private final Logger log;
   private final Supplier<Instant> clock;
   private final Tokens tokens;
@@ -228,6 +229,7 @@ public final class KitHttp implements AutoCloseable {
     this.secrets = Secrets.of(b.secrets);
     this.memory = b.memory;
     this.simulating = b.simulating;
+    this.holding = b.holding;
     this.log = b.log;
     this.clock = b.clock;
     this.tokens = b.tokens;
@@ -483,8 +485,9 @@ public final class KitHttp implements AutoCloseable {
         if (length > cap) {
           throw tooLarge(s, cap, r.attachment, status);
         }
-        lease[0] = first(length, limit);
-        byte[] body = read(in, length, cap, lease, s, r.attachment, status, limit);
+        boolean wait = !(holding || r.holding);
+        lease[0] = first(length, limit, wait);
+        byte[] body = read(in, length, cap, lease, s, r.attachment, status, limit, wait);
         KitAnswer a = new KitAnswer(status, h, body, lease[0], service, safe ? null : sent);
         lease[0] = null;
         return a;
@@ -793,7 +796,8 @@ public final class KitHttp implements AutoCloseable {
       Secrets s,
       boolean attachment,
       int status,
-      Duration limit)
+      Duration limit,
+      boolean wait)
       throws IOException, CallFailed {
     if (length >= 0) {
       byte[] data = in.readNBytes((int) length);
@@ -815,7 +819,7 @@ public final class KitHttp implements AutoCloseable {
         throw tooLarge(s, cap, attachment, status);
       }
       if (!chunks.isEmpty()) {
-        alone = fit(lease, alone, chunk.length, total, false, cap, limit);
+        alone = fit(lease, alone, chunk.length, total, false, cap, limit, wait);
       }
       chunks.add(chunk);
       if (chunk.length < CHUNK) {
@@ -826,7 +830,7 @@ public final class KitHttp implements AutoCloseable {
       return chunks.getFirst(); // already the whole answer
     }
     // The whole answer in one array, beside the chunks until they are dropped.
-    fit(lease, alone, total, total, true, cap, limit);
+    fit(lease, alone, total, total, true, cap, limit, wait);
     byte[] data = new byte[(int) total];
     int at = 0;
     for (byte[] c : chunks) {
@@ -844,12 +848,12 @@ public final class KitHttp implements AutoCloseable {
    * refused only because another node held a few KiB at that moment. Refused after the wait, it is
    * {@code Overloaded}, in the server's words.
    */
-  private MemoryLease first(long length, Duration limit) {
+  private MemoryLease first(long length, Duration limit, boolean wait) {
     long bytes = MemoryEstimate.bytes(length >= 0 ? length : CHUNK);
     try {
       return memory.reserve(bytes);
     } catch (com.modcron.node.Overloaded noRoomNow) {
-      if (length < 0 || simulating) {
+      if (length < 0 || simulating || !wait) {
         throw noRoomNow;
       }
       return memory.reserve(bytes, limit);
@@ -873,16 +877,24 @@ public final class KitHttp implements AutoCloseable {
       long total,
       boolean join,
       long cap,
-      Duration limit) {
+      Duration limit,
+      boolean wait) {
     if (alone < 0) {
       try {
         lease[0].grow(MemoryEstimate.bytes(more));
         return -1;
       } catch (com.modcron.node.Overloaded noRoom) {
+        if (!wait) {
+          throw noRoom; // the caller holds memory: a reservation alone cannot be given, none is waited for
+        }
         // taken alone below
       }
     } else if (2 * total <= alone) {
       return alone; // the chunks and the array still fit in what it holds
+    }
+    if (!wait) {
+      lease[0].grow(MemoryEstimate.bytes(more)); // refused at once, as it is
+      return -1;
     }
     long cover =
         join
@@ -1176,6 +1188,7 @@ public final class KitHttp implements AutoCloseable {
     private final Set<String> secrets = new LinkedHashSet<>();
     private NodeMemory memory = NodeMemory.UNCOUNTED;
     private boolean simulating;
+    private boolean holding;
     private Logger log;
     private Supplier<Instant> clock = Instant::now;
     private Tokens tokens;
@@ -1247,6 +1260,15 @@ public final class KitHttp implements AutoCloseable {
      */
     public Builder simulating(boolean simulating) {
       this.simulating = simulating;
+      return this;
+    }
+
+    /**
+     * Every call of this client is made while its caller holds working memory of its own: none
+     * waits for memory (see {@link KitRequest#holding()}).
+     */
+    public Builder holding(boolean holding) {
+      this.holding = holding;
       return this;
     }
 

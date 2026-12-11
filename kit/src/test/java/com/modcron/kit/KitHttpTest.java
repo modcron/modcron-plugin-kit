@@ -698,6 +698,48 @@ class KitHttpTest {
   }
 
   @Test
+  void aCallMadeWhileHoldingMemoryNeverWaitsForMoreAndIsRefusedAtOnce() {
+    long size = 3L * 1024 * 1024;
+    Share share = new Share(4L * 1024 * 1024);
+    MemoryLease mine = share.reserve(2L * 1024 * 1024); // the caller's rows gathered so far
+    service.then(Reply.chunked(size));
+    try (KitHttp http = client().memory(share).build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/big").holding()))
+          .isInstanceOf(Overloaded.class);
+    }
+    assertThat(share.waited).isFalse();
+    assertThat(share.alone).isEmpty();
+    assertThat(share.held).isEqualTo(2L * 1024 * 1024); // the call gave back all it took
+    mine.close();
+  }
+
+  @Test
+  void aClientMadeForACallerHoldingMemoryNeverWaitsForAnswersOfKnownLengthEither() {
+    Share share = new Share(1024 * 1024);
+    MemoryLease mine = share.reserve(900 * 1024);
+    service.then(Reply.of(200, "x".repeat(300 * 1024)));
+    try (KitHttp http = client().memory(share).holding(true).build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/known"))).isInstanceOf(Overloaded.class);
+    }
+    assertThat(share.waited).isFalse();
+    assertThat(share.held).isEqualTo(900 * 1024);
+    mine.close();
+  }
+
+  @Test
+  void aCallMadeWhileHoldingMemoryIsReadAsAnyWhenThereIsRoom() throws Exception {
+    Share share = new Share(8L * 1024 * 1024);
+    MemoryLease mine = share.reserve(1024 * 1024);
+    service.then(Reply.chunked(3L * 1024 * 1024));
+    try (KitHttp http = client().memory(share).build();
+        KitAnswer a = http.send(KitRequest.get("/big").holding())) {
+      assertThat(a.size()).isEqualTo(3L * 1024 * 1024);
+    }
+    assertThat(share.waited).isFalse();
+    mine.close();
+  }
+
+  @Test
   void anAnswerOfUnknownLengthThatCannotBeJoinedNowIsOverloadedAndHoldsNothing() {
     long size = 3L * 1024 * 1024;
     Share share = new Share(4L * 1024 * 1024);

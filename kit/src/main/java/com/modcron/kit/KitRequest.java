@@ -27,6 +27,7 @@ public final class KitRequest {
   long streamLength = -1;
   String contentType;
   boolean attachment;
+  boolean holding;
   boolean repeatable;
   Duration timeout;
 
@@ -190,6 +191,24 @@ public final class KitRequest {
   public KitRequest idempotent() {
     this.repeatable = true;
     return this;
+  }
+
+  /**
+   * Marks a call made while the caller holds working memory of its own (rows gathered page by page,
+   * for one): the kit never waits for memory for its answer, as waiting while holding can stall two
+   * callers that each wait for what the other holds. When the server has no room for the answer now,
+   * the call is refused at once in the server's words ({@link com.modcron.node.Overloaded}, or for a
+   * request that may have been carried out, words that say so); the caller asks for less (a smaller
+   * page) or gives up in words of its own.
+   */
+  public KitRequest holding() {
+    this.holding = true;
+    return this;
+  }
+
+  /** Whether the call is marked {@link #holding()}. */
+  public boolean isHolding() {
+    return holding;
   }
 
   /**
