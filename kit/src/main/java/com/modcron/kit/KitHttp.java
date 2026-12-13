@@ -73,6 +73,8 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li><b>Secrets</b> (given to the builder or the request) are blanked in every error, log line
  *       and error answer the kit writes.
  *   <li><b>Waits</b> go through the caller's {@link Sleeper}, so a stop ends them at once.
+ *   <li><b>Before every try</b> (the first and each one sent again) a client built with {@link
+ *       Builder#beforeTry} runs its hook: a service's own rate limit takes its turn each time.
  *   <li><b>Simulated</b> ({@code host.simulating()}, the UI's preview), a call makes one try only
  *       and never waits, and its error says in words what a real run would have done ("… asked us
  *       to wait 30 s; a real run would wait and try again").
@@ -199,6 +201,7 @@ public final class KitHttp implements AutoCloseable {
   private final int maxTries;
   private final Duration maxWait;
   private final Sleeper sleeper;
+  private final BeforeTry beforeTry;
   private final Secrets secrets;
   private final NodeMemory memory;
   private final boolean simulating;
@@ -226,6 +229,7 @@ public final class KitHttp implements AutoCloseable {
     this.maxTries = b.simulating ? 1 : b.maxTries;
     this.maxWait = b.maxWait;
     this.sleeper = b.sleeper;
+    this.beforeTry = b.beforeTry;
     this.secrets = Secrets.of(b.secrets);
     this.memory = b.memory;
     this.simulating = b.simulating;
@@ -376,6 +380,21 @@ public final class KitHttp implements AutoCloseable {
     Duration limit = r.timeout != null ? r.timeout : timeout;
     boolean tokenRefreshed = false;
     for (int attempt = 1; ; attempt++) {
+      if (beforeTry != null) {
+        try {
+          beforeTry.before(r, attempt);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw failed(
+              s,
+              CallFailed.Kind.STOPPED,
+              "The call to " + service + " was ended: the node is stopping",
+              0,
+              null,
+              false,
+              "");
+        }
+      }
       String token = null;
       HttpRequest.Builder b = HttpRequest.newBuilder(uri); // no whole-call timeout: it would cut a steady body
       headers.forEach(b::header);
@@ -1185,6 +1204,7 @@ public final class KitHttp implements AutoCloseable {
     private int maxTries = MAX_TRIES;
     private Duration maxWait = MAX_WAIT;
     private Sleeper sleeper;
+    private BeforeTry beforeTry;
     private final Set<String> secrets = new LinkedHashSet<>();
     private NodeMemory memory = NodeMemory.UNCOUNTED;
     private boolean simulating;
@@ -1229,6 +1249,16 @@ public final class KitHttp implements AutoCloseable {
     /** Fewer tries than {@link #MAX_TRIES} (never more): 1 sends each request once. */
     public Builder maxTries(int tries) {
       this.maxTries = Math.max(1, Math.min(MAX_TRIES, tries));
+      return this;
+    }
+
+    /**
+     * Something to do before every try of a call, the first and each one sent again (a service's
+     * own rate limit: each try takes its turn). It waits through the same kind of wait as {@link
+     * #waits}; a stop that ends it ends the call as stopped.
+     */
+    public Builder beforeTry(BeforeTry hook) {
+      this.beforeTry = hook;
       return this;
     }
 

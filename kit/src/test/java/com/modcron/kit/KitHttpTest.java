@@ -236,6 +236,39 @@ class KitHttpTest {
   }
 
   @Test
+  void theHookRunsBeforeEveryTryTheFirstAndEachOneSentAgain() throws Exception {
+    service.then(Reply.of(429, "slow down", "Retry-After", "3"), Reply.of(200, "{}"));
+    List<String> turns = new CopyOnWriteArrayList<>();
+    try (KitHttp http =
+            client()
+                .beforeTry((r, attempt) -> turns.add(attempt + " " + r.path + " asked " + service.asked().size()))
+                .build();
+        KitAnswer a = http.send(KitRequest.get("/items"))) {
+      assertThat(a.status()).isEqualTo(200);
+    }
+    // each try took its turn before it was sent: the first with nothing asked yet, the second after
+    // the 429 and its wait, with one asked
+    assertThat(turns).containsExactly("1 /items asked 0", "2 /items asked 1");
+  }
+
+  @Test
+  void aHookEndedByAStopEndsTheCallAsStopped() {
+    try (KitHttp http =
+        client()
+            .beforeTry(
+                (r, attempt) -> {
+                  throw new InterruptedException("stopping");
+                })
+            .build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/x")))
+          .isInstanceOfSatisfying(
+              CallFailed.class, e -> assertThat(e.kind()).isEqualTo(CallFailed.Kind.STOPPED));
+    }
+    assertThat(service.asked()).isEmpty();
+    Thread.interrupted(); // the stop's flag is the test thread's own: cleared
+  }
+
+  @Test
   void a429AsADateIsReadAgainstTheClock() throws Exception {
     Instant now = Instant.parse("2026-12-06T10:00:00Z");
     String date =
