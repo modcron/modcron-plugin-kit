@@ -546,7 +546,12 @@ public final class KitHttp implements AutoCloseable {
         String what =
             e instanceof HttpTimeoutException
                 ? "The answer from " + service + " stopped coming: no more of it came for " + words(limit)
-                : "The answer from " + service + " broke off: " + cause(e);
+                : e instanceof AnswerEnded
+                    ? "The answer from "
+                        + service
+                        + e.getMessage().substring("the answer".length())
+                        + "."
+                    : "The answer from " + service + " broke off: " + cause(e);
         if (safe && attempt < maxTries) {
           waitThenRetry(s, backoff(attempt), what, attempt);
           continue;
@@ -560,7 +565,9 @@ public final class KitHttp implements AutoCloseable {
                     sent,
                     e instanceof HttpTimeoutException
                         ? "no more of it came for " + words(limit)
-                        : "the connection broke: " + cause(e)),
+                        : e instanceof AnswerEnded
+                            ? e.getMessage()
+                            : "the connection broke: " + cause(e)),
             status,
             null,
             !safe,
@@ -807,7 +814,7 @@ public final class KitHttp implements AutoCloseable {
    * waits, the chunks it has read meanwhile in the heap but not counted. Refused, it is {@code
    * Overloaded}, as any reservation.
    */
-  private byte[] read(
+  byte[] read(
       InputStream in,
       long length,
       long cap,
@@ -819,9 +826,12 @@ public final class KitHttp implements AutoCloseable {
       boolean wait)
       throws IOException, CallFailed {
     if (length >= 0) {
-      byte[] data = in.readNBytes((int) length);
-      if (data.length < length) {
-        throw new IOException("the answer ended after " + data.length + " of " + length + " bytes");
+      // One array of the length it says, filled in place: reading it in chunks and joining them
+      // would hold it twice for a moment, and only once is reserved.
+      byte[] data = new byte[(int) length];
+      int got = in.readNBytes(data, 0, data.length);
+      if (got < length) {
+        throw new AnswerEnded(got, length);
       }
       return data;
     }
@@ -1145,6 +1155,35 @@ public final class KitHttp implements AutoCloseable {
       s = 1;
     }
     return s < 120 ? s + " s" : Math.round(s / 60.0) + " min";
+  }
+
+  /** An answer that ended before the length it announced. */
+  static final class AnswerEnded extends IOException {
+    private static final long serialVersionUID = 1L;
+
+    AnswerEnded(long got, long announced) {
+      super("the answer ended after " + sizes(got, announced) + " it announced");
+    }
+  }
+
+  /**
+   * Two sizes in words, "812 of the 4,096 bytes" or "12.3 MB of the 50.0 MB": exact bytes below 1
+   * KB, else KB, MB or GB with one decimal, the unit of the larger one for both.
+   */
+  static String sizes(long part, long whole) {
+    if (whole < 1024) {
+      return String.format(Locale.ROOT, "%,d of the %,d bytes", part, whole)
+          .replace(" of the 1 bytes", " of the 1 byte");
+    }
+    int unit = 0;
+    double scale = 1024;
+    while (whole / scale >= 1024 && unit < 2) {
+      scale *= 1024;
+      unit++;
+    }
+    String name = new String[] {"KB", "MB", "GB"}[unit];
+    return String.format(
+        Locale.ROOT, "%.1f %s of the %.1f %s", part / scale, name, whole / scale, name);
   }
 
   static String megabytes(long bytes) {
