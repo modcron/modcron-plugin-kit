@@ -10,10 +10,12 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Runs a limit test in a JVM of its own with a small heap, as the smallest server Modcron is made
- * for: {@code -Xmx128m -XX:+ExitOnOutOfMemoryError}, so running out of memory ends that JVM at once
- * (exit code 3) instead of leaving a test half broken. The class given has a {@code main} that does
- * the work (two pollers fed answers at the cap, say) and returns normally when all went well; it
- * runs on this test's class path.
+ * for, with the Java options the Modcron image gives a server of that heap: {@code -Xmx128m
+ * -XX:+UseSerialGC -XX:TrimNativeHeapInterval=5000 -XX:+ExitOnOutOfMemoryError}. The image runs the
+ * Serial collector below a 256 MB heap, so a test of a limit must run on it too; running out of
+ * memory ends that JVM at once (exit code 3) instead of leaving a test half broken. The class given
+ * has a {@code main} that does the work (two pollers fed answers at the cap, say) and returns
+ * normally when all went well; it runs on this test's class path.
  *
  * <pre>{@code
  * SmallHeap.Result r = SmallHeap.run(TwoPollersAtTheCap.class);
@@ -23,6 +25,18 @@ import java.util.concurrent.TimeUnit;
 public final class SmallHeap {
   /** The heap of the smallest server Modcron is made for. */
   public static final String HEAP = "-Xmx128m";
+
+  /**
+   * The options every child JVM gets besides its heap, as the image's entrypoint gives them to a
+   * server with a heap below 256 MB: the Serial collector, the native heap trimmed every five
+   * seconds, and the JVM ended when it runs out of memory.
+   */
+  public static final List<String> IMAGE_OPTIONS =
+      List.of(
+          "-XX:+UseSerialGC", "-XX:TrimNativeHeapInterval=5000", "-XX:+ExitOnOutOfMemoryError");
+
+  /** From this heap the image runs the G1 collector instead, which this class does not start. */
+  private static final long SERIAL_BELOW_MB = 256;
 
   /** The exit code of a JVM that ran out of memory with {@code -XX:+ExitOnOutOfMemoryError}. */
   public static final int OUT_OF_MEMORY = 3;
@@ -42,13 +56,30 @@ public final class SmallHeap {
     return run(HEAP, 300, main, args);
   }
 
-  /** Runs {@code main} with this heap option (such as {@code -Xmx96m}), at most this long. */
+  /** Refuses a heap the image would run on another collector, in words. */
+  private static void requireSerialHeap(String heap) {
+    if (!heap.matches("-Xmx[0-9]{1,9}[mMgG]"))
+      throw new IllegalArgumentException(
+          "Give the heap as -Xmx<n>m or -Xmx<n>g, such as -Xmx128m, not \"" + heap + "\".");
+    long mb = Long.parseLong(heap.substring(4, heap.length() - 1));
+    if (Character.toLowerCase(heap.charAt(heap.length() - 1)) == 'g') mb *= 1024;
+    if (mb >= SERIAL_BELOW_MB)
+      throw new IllegalArgumentException(
+          heap
+              + " is a heap the Modcron image runs on the G1 collector; SmallHeap starts the Serial"
+              + " one, for heaps below "
+              + SERIAL_BELOW_MB
+              + " MB.");
+  }
+
+  /** Runs {@code main} with this heap option (such as {@code -Xmx96m}, below 256 MB), at most this long. */
   public static Result run(String heap, long timeoutSeconds, Class<?> main, String... args)
       throws IOException, InterruptedException {
+    requireSerialHeap(heap);
     List<String> command = new ArrayList<>();
     command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
     command.add(heap);
-    command.add("-XX:+ExitOnOutOfMemoryError");
+    command.addAll(IMAGE_OPTIONS);
     // Proxy sign-in on a tunnel, as the server and the harness have it.
     command.add("-Djdk.http.auth.tunneling.disabledSchemes=none");
     command.add("-cp");
