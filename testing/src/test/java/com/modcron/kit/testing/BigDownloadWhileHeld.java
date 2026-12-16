@@ -65,7 +65,7 @@ public final class BigDownloadWhileHeld {
       fake.on("GET", "/big.bin", s -> Answer.generated("BIG", FILE, "").withLength());
       try (SmallServer server =
           SmallServer.start(BigUpload.Once.class, Holder.class, Downloader.class)) {
-        System.out.println("Working memory: " + (server.workBytes() >> 20) + " MiB");
+        System.out.println("Working memory: " + (server.workBytes() >> 20) + " MB");
         server.node("once", "kit-once", Map.of());
         server.node("hold", "kit-holder", Map.of());
         server.node("get", "kit-downloader", Map.of("base", fake.base()));

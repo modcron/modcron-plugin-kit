@@ -128,7 +128,7 @@ public final class TwoPollersAtTheCap {
         }
       }
       try (SmallServer server = SmallServer.start(BigFiles.class)) {
-        System.out.println("Working memory: " + (server.workBytes() >> 20) + " MiB");
+        System.out.println("Working memory: " + (server.workBytes() >> 20) + " MB");
         server
             .node("a", "kit-big-files", Map.of("base", fake.base(), "feed", "a"))
             .toSink("a", "out");
