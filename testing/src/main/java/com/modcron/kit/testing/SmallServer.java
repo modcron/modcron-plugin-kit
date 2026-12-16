@@ -2,6 +2,8 @@
 package com.modcron.kit.testing;
 
 import com.modcron.engine.Engine;
+import com.modcron.engine.EngineBuilder;
+import com.modcron.engine.HeapShares;
 import com.modcron.engine.configuration.Connection;
 import com.modcron.engine.configuration.Flow;
 import com.modcron.engine.configuration.Node;
@@ -31,8 +33,12 @@ import tools.jackson.databind.json.JsonMapper;
  * reservation is refused as on a server ({@code Overloaded}), so the test shows what the node does
  * then. Run it in a JVM of its own with {@link SmallHeap}.
  *
- * <p>As a server: the collector's headroom is a quarter of the heap (at least 32 MiB), and half of
- * it is working memory: 16 MiB at a 128 MB heap. Everything the nodes send to the sink is noted
+ * <p>As a server: the shares are the server's own ({@code HeapShares}, the one way a server and
+ * {@code NodeHarness} give an engine its memory): the collector's headroom is a quarter of the heap
+ * (at least 32 MB), and half of it is working memory, 16 MB at a 128 MB heap; the inboxes, the
+ * context and the connections have what a server gives them (the connections about 7 MB at 128 MB:
+ * long-lived connections, such as a Bluetooth discovery lease, are charged to it). Everything the
+ * nodes send to the sink is noted
  * (payload and attachment sizes) and let go, so the test holds no bodies.
  *
  * <pre>{@code
@@ -76,10 +82,9 @@ public final class SmallServer implements AutoCloseable {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final String SINK_ID = "kit-sink";
-  private static final long MIN_HEADROOM = 32L << 20;
-
   private final Engine engine;
   private final long workBytes;
+  private final long connectionsBytes;
   private final String key = UUID.randomUUID().toString();
   private final List<Arrived> arrived = new CopyOnWriteArrayList<>();
   private final List<Node> nodes = new ArrayList<>();
@@ -87,17 +92,28 @@ public final class SmallServer implements AutoCloseable {
   private final TestServices services = new TestServices();
 
   private SmallServer(Class<?>... nodeTypes) {
-    long headroom = Math.max(MIN_HEADROOM, Runtime.getRuntime().maxMemory() / 4);
-    this.workBytes = headroom / 2;
+    // The shares a server works out for this heap, as it asks the JVM for it (one node deployed: the
+    // sink; the server counts the nodes of its flow, a few KB each).
+    HeapShares shares =
+        HeapShares.of(
+            Runtime.getRuntime().maxMemory(),
+            HeapShares.askedHeap(),
+            nodeTypes.length + 1,
+            0,
+            0,
+            false,
+            Map.of());
+    this.workBytes = shares.workBytes(null);
+    EngineBuilder builder = shares.applyTo(Engine.builder(), null);
+    this.connectionsBytes = builder.connections().capacity();
     List<Class<?>> types = new ArrayList<>(List.of(nodeTypes));
     types.add(Sink.class);
     Sink.ARRIVED.put(key, arrived);
     try {
       engine =
-          Engine.builder()
+          builder
               .classPathNodeTypes(false)
               .nodeTypes(types.toArray(Class<?>[]::new))
-              .workBytes(workBytes, headroom - workBytes)
               .serviceCredentials(services.credentials())
               .build();
       engine.start();
@@ -119,6 +135,14 @@ public final class SmallServer implements AutoCloseable {
   /** The working memory nodes may reserve: as a server at this heap. */
   public long workBytes() {
     return workBytes;
+  }
+
+  /**
+   * The connections share: what every long-lived connection of the nodes is charged to, as a server
+   * at this heap sizes it.
+   */
+  public long connectionsBytes() {
+    return connectionsBytes;
   }
 
   /** The engine, for anything else a test needs. */
