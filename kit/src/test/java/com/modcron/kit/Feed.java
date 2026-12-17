@@ -41,6 +41,9 @@ final class Feed {
 
     KitHttp http;
 
+    /** Set by a test: the poll says the service is not set up yet, in these words. */
+    static volatile String notSetUp;
+
     /** The waits of its calls, which pass at once in these tests. */
     static final List<Duration> WAITED = new CopyOnWriteArrayList<>();
 
@@ -86,6 +89,10 @@ final class Feed {
 
     @Override
     protected Page poll(Poll<Config> poll) throws Exception {
+      String waiting = notSetUp;
+      if (waiting != null) {
+        throw new NotSetUp(waiting);
+      }
       long after = poll.firstRun() ? 0 : poll.place().asLong();
       try (KitAnswer a = http.send(KitRequest.get("/updates").query("after", "" + after))) {
         JsonNode body = a.json();

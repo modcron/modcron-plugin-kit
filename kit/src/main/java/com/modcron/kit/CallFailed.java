@@ -57,7 +57,7 @@ public final class CallFailed extends NodeError {
    * working memory, the connection broke, it did not parse): the request may have been carried
    * out, so the words say to check before sending it again. For a plugin's own protocols too.
    *
-   * @param sent what was sent, as a subject, e.g. "The POST request to Example"
+   * @param sent what was sent, as a subject, e.g. "The request to Example"
    * @param reason why the answer could not be read, e.g. "it is larger than 10 MB"
    */
   public static String sentWords(String sent, String reason) {

@@ -37,7 +37,36 @@ class WhyTest {
     assertThat(Why.of(new EOFException())).isEqualTo("the connection was closed");
     assertThat(Why.of(new SocketException())).isEqualTo("the connection was closed");
     assertThat(Why.of(new InterruptedException())).isEqualTo("it was interrupted");
-    assertThat(Why.of(new IllegalStateException())).isEqualTo("an unexpected error (IllegalStateException)");
+    assertThat(Why.of(new IllegalStateException())).isEqualTo("an unexpected error");
+  }
+
+  @Test
+  void aRawConnectionMessageIsSaidInPlainTermsAndNoClassNameEverShows() {
+    assertThat(Why.of(new ConnectException("Connection refused (connect failed)")))
+        .isEqualTo("the connection was refused");
+    assertThat(Why.of(new UnknownHostException("api.example.com")))
+        .isEqualTo("the name api.example.com did not resolve");
+    assertThat(Why.of(new java.net.NoRouteToHostException("No route to host")))
+        .isEqualTo("there is no route to the host");
+    for (Throwable t :
+        new Throwable[] {
+          new IllegalStateException(), new IOException(new ConnectException()), new Error()
+        }) {
+      assertThat(Why.of(t)).doesNotContain("Exception").doesNotContain("Error (");
+    }
+  }
+
+  @Test
+  void theJdkClientsWordsForAConnectionClosedBeforeAnAnswerAreSaidPlainly() {
+    assertThat(Why.of(new IOException("HTTP/1.1 header parser received no bytes")))
+        .isEqualTo("the connection was closed before it answered");
+  }
+
+  @Test
+  void wordsInBracketsHaveNoFullStopAtTheEnd() {
+    assertThat(Why.inBrackets(new IOException("Could not connect to x:21: refused."))).isEqualTo("Could not connect to x:21: refused");
+    assertThat(Why.inBrackets(new IOException("nothing here"))).isEqualTo("nothing here");
+    assertThat(Why.inBrackets(new IOException("and so on..."))).isEqualTo("and so on...");
   }
 
   @Test

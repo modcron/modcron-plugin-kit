@@ -33,6 +33,7 @@ class PollingTriggerTest {
 
   @AfterEach
   void down() {
+    Feed.In.notSetUp = null;
     standIn.close();
     await(PollingTrigger::noRoundUnderWay); // no round of this test ends during the next
     // every trigger stopped closed its client: no hold on the shared one is left
@@ -168,6 +169,45 @@ class PollingTriggerTest {
       }
       await(() -> h.report().crashes() == 1);
       assertThat(h.log()).anyMatch(l -> l.contains("refused the sign-in 5 polls in a row"));
+    }
+  }
+
+  @Test
+  void aServiceNotSetUpYetSaysSoInTheNodesStatusWithNoAlarmNeverFailsAndClearsAtTheFirstGoodPoll() {
+    String words = "Feed is not set up yet: the account 'My feed' needs its key.";
+    Feed.In.notSetUp = words;
+    try (NodeHarness h = start(harness())) {
+      feed.items.add("a");
+      for (int i = 0; i < 12; i++) {
+        tick(h); // far past the five a failure would be given
+      }
+      assertThat(h.report().statusText()).isEqualTo(words);
+      assertThat(h.alarm()).isNull();
+      assertThat(h.report().status()).isEqualTo(NodeStatus.ENABLED);
+      assertThat(h.report().crashes()).isZero();
+      assertThat(h.log()).noneMatch(l -> l.contains("in a row") || l.contains("Exception"));
+      Feed.In.notSetUp = null;
+      for (int i = 0; i < 16 && sent(h).isEmpty(); i++) {
+        tick(h); // past the back-off
+      }
+      assertThat(sent(h)).containsExactly("a");
+      assertThat(h.report().statusText()).isNull();
+      assertThat(h.alarm()).isNull();
+    }
+  }
+
+  @Test
+  void whenNotSetUpTurnsIntoAnotherTroubleTheStatusIsClearedAndTheAlarmSaysTheNewOne() {
+    Feed.In.notSetUp = "Feed is not set up yet: the account 'My feed' needs its key.";
+    try (NodeHarness h = start(harness())) {
+      assertThat(h.report().statusText()).isNotNull();
+      Feed.In.notSetUp = null;
+      feed.trouble = a -> Reply.of(503, "down");
+      for (int i = 0; i < 4 && h.alarm() == null; i++) {
+        tick(h);
+      }
+      assertThat(h.alarm().text()).startsWith("Has not reached Feed since");
+      assertThat(h.report().statusText()).isNull();
     }
   }
 

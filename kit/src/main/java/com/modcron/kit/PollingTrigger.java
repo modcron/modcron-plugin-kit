@@ -49,7 +49,9 @@ import tools.jackson.databind.node.ObjectNode;
  *       in") raises the alarm at once and fails the trigger only after {@value #GIVE_UP_AFTER}
  *       polls in a row; a trigger <i>stuck</i> (the same error at the same place) fails after
  *       {@value #GIVE_UP_AFTER} in a row. A <i>busy</i> server (no working memory, the flow backed
- *       up, the context full) raises the alarm and tries again next time, counting nothing.
+ *       up, the context full) raises the alarm and tries again next time, counting nothing. A service
+ *       <i>not set up yet</i> (the poll throws {@link NotSetUp}) puts the node's own words in its
+ *       status (no alarm), waits (at most {@link #MAX_NOT_SET_UP_WAIT}) and never fails.
  *   <li><b>Alarms</b> clear on the next poll that works.
  *   <li><b>Waits</b> grow 2, 4, 8 … s with jitter, at most {@link #MAX_OUTAGE_WAIT} in an outage
  *       and {@link #MAX_STUCK_WAIT} when stuck, never shorter than what the service asked for.
@@ -99,8 +101,13 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     /** Anything else: fail after {@value #GIVE_UP_AFTER} in a row at one place with one error. */
     STUCK,
     /** The server is short of room (memory, a backed-up flow, full context): alarm, try again. */
-    BUSY
+    BUSY,
+    /** The service is not set up yet ({@link NotSetUp}): the node's status says so, wait, never fail. */
+    NOT_SET_UP
   }
+
+  /** The longest wait between the looks of a trigger whose service is not set up yet. */
+  public static final Duration MAX_NOT_SET_UP_WAIT = Duration.ofMinutes(1);
 
   /** Rounds begun and ended in this JVM: data only, for tests that wait for a poll to be over. */
   private static final AtomicLong ROUNDS_BEGUN = new AtomicLong();
@@ -154,6 +161,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   private int sameInARow;
   private int stuckInARow;
   private int signInInARow;
+  private int notSetUpTries;
   private Instant outageSince;
   private int outageTries;
   private String outageText;
@@ -233,6 +241,9 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
         return Trouble.OUTAGE;
       }
       return f.kind() == CallFailed.Kind.SIGN_IN_REFUSED ? Trouble.SIGN_IN : Trouble.STUCK;
+    }
+    if (e instanceof NotSetUp) {
+      return Trouble.NOT_SET_UP;
     }
     if (e instanceof NeedsSigningIn) {
       return Trouble.SIGN_IN;
@@ -770,12 +781,20 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     sameInARow = 0;
     lastFailure = null;
     signInInARow = 0;
+    if (notSetUpTries > 0) {
+      host.statusText(null); // it works now
+    }
+    notSetUpTries = 0;
     notBefore = null;
     host.clearAlarm();
   }
 
   private void failed(TriggerHost<C> host, Duration every, Instant began, Throwable e) {
     Trouble kind = trouble(e);
+    if (kind != Trouble.NOT_SET_UP && notSetUpTries > 0) {
+      notSetUpTries = 0;
+      host.statusText(null); // it is something else now: the status must not say "not set up"
+    }
     if (kind != Trouble.OUTAGE && kind != Trouble.BUSY && outageSince != null) {
       outageSince = null; // it answered, if with an error
       outageTries = 0;
@@ -789,7 +808,15 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       case SIGN_IN -> signIn(host, e);
       case STUCK -> stuck(host, every, began, e);
       case BUSY -> busy(host, e);
+      case NOT_SET_UP -> notSetUp(host, every, began, e);
     }
+  }
+
+  private void notSetUp(TriggerHost<C> host, Duration every, Instant began, Throwable e) {
+    notSetUpTries++;
+    String text = e.getMessage() == null || e.getMessage().isBlank() ? Why.of(e) : e.getMessage();
+    host.statusText(text); // the node's status, not an alarm: nobody did anything wrong
+    waitAfter(began, backoff(notSetUpTries, MAX_NOT_SET_UP_WAIT), every);
   }
 
   private void outage(TriggerHost<C> host, Duration every, Instant began, Throwable e) {
@@ -803,7 +830,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
               + " since "
               + HOUR_MINUTE.format(began)
               + " ("
-              + Why.of(e)
+              + Why.inBrackets(e)
               + "); still trying";
       host.alarm(outageText);
       host.log().error(outageText, null);
@@ -833,7 +860,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     String alarm =
         service
             + " refused the sign-in ("
-            + Why.of(e)
+            + Why.inBrackets(e)
             + "): the service may need signing in again, or the account has no rights";
     host.alarm(alarm);
     notBefore = null; // a sign-in can come through any time: poll at the normal interval
@@ -849,7 +876,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
             + " refused the sign-in "
             + signInInARow
             + " polls in a row ("
-            + Why.of(e)
+            + Why.inBrackets(e)
             + "). Polling has stopped; sign the service in again, then reset or deploy the node.",
         e);
   }

@@ -470,7 +470,7 @@ public final class KitHttp implements AutoCloseable {
         if (status == 429) {
           Duration wait = retryAfter != null ? retryAfter : backoff(attempt);
           String said = page != null ? page : said(status, answer);
-          String what = said != null ? said : service + " is throttling calls (429 Too Many Requests)";
+          String what = said != null ? said : upper(service) + " is throttling calls (429 Too Many Requests)";
           if (attempt < maxTries && wait.compareTo(maxWait) <= 0) {
             waitThenRetry(s, wait, what, attempt);
             continue;
@@ -490,14 +490,14 @@ public final class KitHttp implements AutoCloseable {
           if (attempt < maxTries && wait.compareTo(maxWait) <= 0) {
             String said = page != null ? page : said(status, answer);
             waitThenRetry(
-                s, wait, said != null ? said : service + " answered " + statusText(status), attempt);
+                s, wait, said != null ? said : upper(service) + " answered " + statusText(status), attempt);
             continue;
           }
         }
         throw httpError(s, r, status, retryAfter, answer, page, attempt);
       }
       MemoryLease[] lease = new MemoryLease[1];
-      String sent = "The " + r.method + " request to " + service;
+      String sent = "The request to " + service;
       try (InputStream in = new IdleBody(response.body(), limit)) {
         // a HEAD answer says the length its GET would have, and has no body; neither has a 204 or a 304
         long length = r.method.equals("HEAD") || status == 204 || status == 304 ? 0 : contentLength(h);
@@ -635,7 +635,7 @@ public final class KitHttp implements AutoCloseable {
     if (status >= 500) {
       String tries = attempt > 1 ? " (" + attempt + " tries)" : "";
       String what =
-          said != null ? said + tries : service + " answered " + statusText(status) + tries + quoted;
+          said != null ? said + tries : upper(service) + " answered " + statusText(status) + tries + quoted;
       boolean unknown = !safe;
       return failed(
           s,
@@ -654,7 +654,7 @@ public final class KitHttp implements AutoCloseable {
     return failed(
         s,
         kind,
-        said != null ? said : service + " answered " + statusText(status) + quoted,
+        said != null ? said : upper(service) + " answered " + statusText(status) + quoted,
         status,
         retryAfter,
         false,
@@ -705,34 +705,41 @@ public final class KitHttp implements AutoCloseable {
     }
     String asked = retryAfter == null ? "" : " and asked us to wait " + words(retryAfter);
     if (simulating) {
-      return service
+      return upper(service)
           + " is throttling calls (429 Too Many Requests)"
           + asked
           + "; a real run would wait and try again";
     }
     if (retryAfter != null && retryAfter.compareTo(maxWait) > 0) {
-      return service
+      return upper(service)
           + " is throttling calls (429 Too Many Requests)"
           + asked
           + ", longer than a call waits ("
           + words(maxWait)
           + ")";
     }
-    return service
+    return upper(service)
         + " is still throttling calls (429 Too Many Requests) after "
         + attempt
         + " tries"
         + asked;
   }
 
+  /** The service's name where a sentence starts with it: "the MCP server 'x'" reads "The MCP server 'x'". */
+  private static String upper(String name) {
+    return name.isEmpty() ? name : name.substring(0, 1).toUpperCase(java.util.Locale.ROOT) + name.substring(1);
+  }
+
   private String unreachable(IOException e) {
-    return "Could not reach " + service + ": " + cause(e) + " (nothing was sent)";
+    String origin = base.origin();
+    String at = origin.substring(origin.indexOf("://") + 3); // host:port, the address that was tried
+    return "Could not reach " + service + " at " + at + ": " + cause(e) + " (nothing was sent)";
   }
 
   private String noAnswer(IOException e, Duration limit, boolean safe) {
     String what =
         e instanceof HttpTimeoutException
-            ? service + " did not answer within " + words(limit)
+            ? upper(service) + " did not answer within " + words(limit)
             : "The connection to " + service + " was lost: " + cause(e);
     return safe ? what : what + NOT_REPEATED;
   }
@@ -992,7 +999,7 @@ public final class KitHttp implements AutoCloseable {
 
   /** The words for a web page answered at the service's address. */
   private String webPage(int status, long bytes, boolean atLeast) {
-    return service
+    return upper(service)
         + "'s address answered with a web page, not "
         + service
         + " (HTTP "
@@ -1100,13 +1107,7 @@ public final class KitHttp implements AutoCloseable {
 
   /** The words of an I/O failure, without the stack of causes. */
   private static String cause(Throwable e) {
-    String m = Why.of(e);
-    if (m == null || m.isBlank()) {
-      Throwable c = e.getCause();
-      m = c != null && c.getMessage() != null ? c.getMessage() : "";
-    }
-    String kind = e.getClass().getSimpleName();
-    return m.isBlank() ? kind : kind + " (" + m + ")";
+    return Why.of(e); // never blank, never a class's name
   }
 
   /** 1, 2, 4, 8 … seconds before the try after {@code attempt}. */

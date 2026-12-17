@@ -10,7 +10,7 @@ public final class Why {
   private Why() {}
 
   /**
-   * The exception's own message, else its cause's, else what its kind means in plain terms.
+   * The exception's own message, else its cause's, else what its kind means in plain terms (never the name of a Java class).
    * Guaranteed: never null, never blank, never the text "null", and never just a class name for a
    * wrapper that has no message of its own (its text is its cause's {@code toString()}); the kind
    * is that of the innermost cause. At most 8 causes are followed, so a cycle ends.
@@ -21,9 +21,27 @@ public final class Why {
       String m = t.getMessage();
       // new X(cause) takes cause.toString() as its message: that says nothing of its own
       boolean borrowed = t.getCause() != null && m != null && m.equals(t.getCause().toString());
+      // the JDK's own words for these say little or are raw ("Connection refused (connect failed)",
+      // or just a host name): say what happened
+      if (t instanceof java.net.ConnectException) return "the connection was refused";
+      // the JDK client's words for a connection closed before any answer came
+      if (m != null && m.contains("received no bytes")) return "the connection was closed before it answered";
+      if (t instanceof java.net.NoRouteToHostException) return "there is no route to the host";
+      if (t instanceof java.net.UnknownHostException && m != null && !m.isBlank() && !m.equals("null"))
+        return "the name " + m.strip() + " did not resolve";
       if (m != null && !m.isBlank() && !m.equals("null") && !borrowed) return m.strip();
     }
     return kind(deepest(e));
+  }
+
+  /**
+   * As {@link #of}, for words that go inside brackets: no full stop at the end, so a sentence
+   * ("Could not connect to x: refused.") does not read "…refused.)".
+   */
+  public static String inBrackets(Throwable e) {
+    String w = of(e);
+    while (w.endsWith(".") && !w.endsWith("..")) w = w.substring(0, w.length() - 1).strip();
+    return w;
   }
 
   /** The innermost cause (at most 8 hops), where a wrapper such as ExecutionException says nothing. */
@@ -34,7 +52,6 @@ public final class Why {
   }
 
   private static String kind(Throwable e) {
-    if (e instanceof java.net.ConnectException) return "the connection was refused";
     if (e instanceof java.net.UnknownHostException) return "the name did not resolve";
     if (e instanceof java.net.http.HttpTimeoutException
         || e instanceof java.net.SocketTimeoutException
@@ -48,6 +65,6 @@ public final class Why {
     if (e instanceof InterruptedException || e instanceof java.util.concurrent.CancellationException)
       return "it was interrupted";
     if (e instanceof OutOfMemoryError) return "the server ran short of memory";
-    return "an unexpected error (" + e.getClass().getSimpleName() + ")";
+    return "an unexpected error"; // never the class's name: a person cannot use it
   }
 }

@@ -65,7 +65,7 @@ class SentButUnreadTest {
                   assertThat(e.mayHaveBeenCarriedOut()).isTrue();
                   assertThat(e.getMessage())
                       .isEqualTo(
-                          "The POST request to Example was sent and may have been carried out; its"
+                          "The request to Example was sent and may have been carried out; its"
                               + " answer could not be read (it is larger than 1000 bytes, the most"
                               + " this node reads); check before sending it again");
                 });
@@ -129,7 +129,7 @@ class SentButUnreadTest {
                   assertThat(e.mayHaveBeenCarriedOut()).isTrue();
                   assertThat(e.getMessage())
                       .startsWith(
-                          "The POST request to Example was sent and may have been carried out; its"
+                          "The request to Example was sent and may have been carried out; its"
                               + " answer could not be read (the connection broke: ")
                       .endsWith(CHECK);
                 });
@@ -153,7 +153,7 @@ class SentButUnreadTest {
                 assertThat(e.mayHaveBeenCarriedOut()).isTrue();
               })
           .hasMessage(
-              "The POST request to Example was sent and may have been carried out; its answer"
+              "The request to Example was sent and may have been carried out; its answer"
                   + " could not be read (it is not JSON (text/html))"
                   + CHECK);
     }

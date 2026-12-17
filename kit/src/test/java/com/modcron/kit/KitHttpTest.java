@@ -212,8 +212,9 @@ class KitHttpTest {
                 assertThat(e.kind()).isEqualTo(CallFailed.Kind.UNREACHABLE);
                 assertThat(e.mayHaveBeenCarriedOut()).isFalse();
                 assertThat(e.getMessage())
-                    .startsWith("Could not reach Example")
-                    .contains("nothing was sent");
+                    .startsWith("Could not reach Example at 127.0.0.1:")
+                    .contains("the connection was refused (nothing was sent)")
+                    .doesNotContain("Exception");
               });
     }
     assertThat(waits)
@@ -902,5 +903,41 @@ class KitHttpTest {
     }
     assertThat(service.asked()).extracting(StandIn.Asked::path).containsExactly("/items");
     assertThat(waits).isEmpty();
+  }
+
+  @Test
+  void aLowerCaseServiceNameInTheMiddleOfASentenceStaysAsItIs() throws Exception {
+    int closed;
+    try (ServerSocket s = new ServerSocket(0)) {
+      closed = s.getLocalPort();
+    }
+    try (KitHttp http =
+        KitHttp.builder(HttpClient.newBuilder(), "http://127.0.0.1:" + closed)
+            .service("the MCP server 'sizer'")
+            .maxTries(1)
+            .build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/x")))
+          .hasMessage(
+              "Could not reach the MCP server 'sizer' at 127.0.0.1:"
+                  + closed
+                  + ": the connection was refused (nothing was sent)");
+    }
+  }
+
+  @Test
+  void aServiceNameThatStartsInLowerCaseStartsASentenceInUpperCase() throws Exception {
+    service.then(Reply.of(500, ""), Reply.of(429, "", "Retry-After", "30"));
+    try (KitHttp http =
+        KitHttp.builder(HttpClient.newBuilder(), service.base())
+            .service("the MCP server 'x'")
+            .waits(waits::add)
+            .log(new Lines(lines))
+            .simulating(true)
+            .build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/x")))
+          .hasMessageStartingWith("The MCP server 'x' answered 500");
+      assertThatThrownBy(() -> http.send(KitRequest.get("/x")))
+          .hasMessageStartingWith("The MCP server 'x' is throttling calls");
+    }
   }
 }
