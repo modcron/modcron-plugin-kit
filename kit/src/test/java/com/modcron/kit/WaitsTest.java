@@ -48,8 +48,8 @@ class WaitsTest {
     standIn.handler(
         a -> {
           if (a.path().equals("/updates")) {
-            // The poll at start can come before start() has returned and set h: the clock is
-            // still at START then, as it moves only when the test moves it.
+            // The poll at start is a tick, after start() has returned and set h; the clock moves
+            // only when the test moves it.
             NodeHarness harness = h;
             asked.add(harness == null ? START : harness.now());
           }
@@ -75,6 +75,7 @@ class WaitsTest {
             .accessToken("acc", "tok")
             .startingAt(START)
             .start();
+    h.advance(Duration.ZERO); // the poll at start: a tick due at once
     PollingTriggerTest.await(
         () -> PollingTrigger.roundsEnded() > before && PollingTrigger.noRoundUnderWay());
   }

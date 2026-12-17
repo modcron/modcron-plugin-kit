@@ -91,11 +91,23 @@ class LongPollTest {
   }
 
   NodeHarness start(Class<? extends Feed.In> type) {
-    return NodeHarness.of(type)
-        .config(Map.of("base", standIn.base(), "pollSeconds", EVERY.toSeconds(), "account", "acc"))
-        .service("acc", new Feed.Account("me"))
-        .accessToken("acc", "tok")
-        .start();
+    return pollAtStart(
+        NodeHarness.of(type)
+            .config(
+                Map.of("base", standIn.base(), "pollSeconds", EVERY.toSeconds(), "account", "acc"))
+            .service("acc", new Feed.Account("me"))
+            .accessToken("acc", "tok")
+            .start());
+  }
+
+  /**
+   * The poll at start is a tick due at once, which the harness runs at the next advance on the
+   * thread that advances: here a thread of its own, as a server runs each tick, so a poll the
+   * service holds open does not hold the test.
+   */
+  static NodeHarness pollAtStart(NodeHarness h) {
+    Thread.ofVirtual().name("test-clock").start(() -> h.advance(Duration.ZERO));
+    return h;
   }
 
   static void await(BooleanSupplier done, Duration within) {
@@ -180,6 +192,10 @@ class LongPollTest {
   void aStopEndsAPollTheServiceHoldsOpenAtOnce() {
     NodeHarness h = start();
     try {
+      // the poll at start (a tick) is over before the service goes silent: the held poll is the
+      // loop's, on the trigger's own thread
+      await(() -> polls.get() >= 1, Duration.ofSeconds(5));
+      sleep(200);
       feed.trouble = a -> Reply.silent();
       int before = polls.get();
       await(() -> polls.get() > before, Duration.ofSeconds(5));
@@ -263,12 +279,14 @@ class LongPollTest {
           return feed.answer(a);
         });
     try (NodeHarness h =
-        NodeHarness.of(Feed.In.class)
-            .config(
-                Map.of("base", standIn.base(), "pollSeconds", EVERY.toSeconds(), "account", "acc"))
-            .service("acc", new Feed.Account("me"))
-            .accessToken("acc", "tok")
-            .start()) {
+        pollAtStart(
+            NodeHarness.of(Feed.In.class)
+                .config(
+                    Map.of(
+                        "base", standIn.base(), "pollSeconds", EVERY.toSeconds(), "account", "acc"))
+                .service("acc", new Feed.Account("me"))
+                .accessToken("acc", "tok")
+                .start())) {
       sleep(200); // the poll at start is under way
       org.assertj.core.api.Assertions.assertThatThrownBy(h::trigger)
           .hasMessageContaining("already");

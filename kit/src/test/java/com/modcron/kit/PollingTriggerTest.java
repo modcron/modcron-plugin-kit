@@ -52,10 +52,14 @@ class PollingTriggerTest {
         .startingAt(Instant.parse("2026-12-06T08:00:00Z"));
   }
 
-  /** Starts it and waits for the poll at start to be over. */
+  /**
+   * Starts it and waits for the poll at start to be over: a tick due at once, which the harness
+   * runs at the next advance, on this thread.
+   */
   NodeHarness start(NodeHarness.Builder b) {
     long before = PollingTrigger.roundsEnded();
     NodeHarness h = b.start();
+    h.advance(Duration.ZERO);
     await(() -> PollingTrigger.roundsEnded() > before && PollingTrigger.noRoundUnderWay());
     return h;
   }
@@ -129,6 +133,7 @@ class PollingTriggerTest {
       feed.items.add("c");
       long before = PollingTrigger.roundsEnded();
       h.restart();
+      h.advance(Duration.ZERO); // a server start polls at once
       await(() -> PollingTrigger.roundsEnded() > before && PollingTrigger.noRoundUnderWay());
       assertThat(sent(h)).containsExactly("a", "b", "c");
     }
@@ -257,9 +262,17 @@ class PollingTriggerTest {
     Feed.In.realWaits = true;
     feed.trouble = a -> Reply.of(503, "down", "Retry-After", "30");
     long before = PollingTrigger.roundsEnded();
-    // The poll at start runs on a thread of its own. (A tick would not do here: the harness runs
-    // ticks on the thread that moves its clock, and a disable waits for that.)
-    try (NodeHarness h = harness().start()) {
+    // The poll at start is a tick, which the harness would run on the thread that moves its clock
+    // under its schedule's lock (which the disable's close of the schedule waits for): here on a
+    // thread of its own, as on a server.
+    try (NodeHarness h =
+        NodeHarness.of(HeldFlowStopTest.HeldIn.class)
+            .config(Map.of("base", standIn.base(), "pollSeconds", 60, "account", "acc"))
+            .service("acc", new Feed.Account("me"))
+            .accessToken("acc", "tok-1")
+            .startingAt(Instant.parse("2026-12-06T08:00:00Z"))
+            .start()) {
+      h.advance(Duration.ZERO);
       await(() -> standIn.asked().size() >= 1); // the first try; now it waits 30 s
       long t0 = System.nanoTime();
       h.disable();
@@ -271,6 +284,70 @@ class PollingTriggerTest {
       assertThat(h.report().crashes()).isZero();
     } finally {
       Feed.In.realWaits = false;
+    }
+  }
+
+  @Test
+  void thePollAtStartIsATickOfTheEngineScheduleNotAThreadOfItsOwn() {
+    feed.items.add("a");
+    try (NodeHarness h = harness().start()) {
+      // The harness runs a tick due at once only at an advance, on the thread that advances: a
+      // poll on a thread of its own would have asked by now.
+      h.expectNothing(Duration.ofMillis(300));
+      assertThat(standIn.asked()).isEmpty();
+      h.advance(Duration.ZERO);
+      assertThat(standIn.asked()).as("polled within the tick").hasSize(1);
+      assertThat(sent(h)).containsExactly("a");
+    }
+  }
+
+  @Test
+  void afterAnEnableTheFirstPollComesOneIntervalLaterAndNothingIsLostOrSentTwice() {
+    feed.items.add("a");
+    try (NodeHarness h = start(harness())) {
+      assertThat(sent(h)).containsExactly("a");
+      h.disable();
+      feed.items.add("b");
+      h.enable();
+      int asked = standIn.asked().size();
+      h.advance(Duration.ZERO);
+      h.advance(EVERY.minusSeconds(1));
+      assertThat(standIn.asked()).as("no poll before the schedule's beat").hasSize(asked);
+      tick(h); // one more interval: the beat has come
+      assertThat(standIn.asked()).hasSizeGreaterThan(asked);
+      assertThat(sent(h)).containsExactly("a", "b");
+    }
+  }
+
+  @Test
+  void theSavedStateOfTheLastReleasedVersionIsTakenUpAtStartWithNothingLostOrTwice() {
+    feed.items.addAll(List.of("a", "b", "c"));
+    // As the released kit leaves it after a disable part-way through a page: a saved and its place
+    // saved; b sent from that place, the place after it not saved yet.
+    tools.jackson.databind.node.ObjectNode sent =
+        tools.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+    sent.put("place", 1);
+    sent.putArray("keys").add("b");
+    Seeded.seed = Map.of(PollingTrigger.PLACE_KEY, IntNode.valueOf(1), PollingTrigger.SENT_KEY, sent);
+    try (NodeHarness h =
+        NodeHarness.of(Seeded.class)
+            .config(Map.of("base", standIn.base(), "pollSeconds", 60, "account", "acc"))
+            .service("acc", new Feed.Account("me"))
+            .accessToken("acc", "tok-1")
+            .start()) {
+      // The first start put the state there (before its poll); the start after it, a server start
+      // on the new version, takes it up and polls at once.
+      long before = PollingTrigger.roundsEnded();
+      h.restart();
+      h.advance(Duration.ZERO);
+      await(() -> PollingTrigger.roundsEnded() > before && PollingTrigger.noRoundUnderWay());
+      assertThat(sent(h)).containsExactly("c");
+      assertThat(h.context(Context.Level.NODE).get(PollingTrigger.PLACE_KEY).asLong()).isEqualTo(3);
+      feed.items.add("d");
+      tick(h);
+      assertThat(sent(h)).containsExactly("c", "d");
+    } finally {
+      Seeded.seed = null;
     }
   }
 
@@ -295,6 +372,26 @@ class PollingTriggerTest {
       tick(h);
       assertThat(sent(h)).containsExactly("a", "b", "c");
       assertThat(h.report().crashes()).isZero();
+    }
+  }
+
+  /**
+   * The feed trigger whose first start puts node context as an earlier version left it, for the
+   * start after it to take up.
+   */
+  @com.modcron.node.NodeType(id = "kit-feed-in-seeded", name = "Feed In", category = "triggers")
+  public static class Seeded extends Feed.In {
+    static volatile Map<String, tools.jackson.databind.JsonNode> seed;
+
+    @Override
+    protected void started(com.modcron.node.TriggerHost<Config> host) {
+      Map<String, tools.jackson.databind.JsonNode> s = seed;
+      if (s != null) {
+        seed = null; // once
+        Context ctx = host.context(Context.Level.NODE);
+        s.forEach(ctx::set);
+      }
+      super.started(host);
     }
   }
 
