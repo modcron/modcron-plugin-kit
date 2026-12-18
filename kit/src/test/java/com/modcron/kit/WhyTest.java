@@ -63,6 +63,12 @@ class WhyTest {
   }
 
   @Test
+  void aPluginsOwnWordsInFrontOfTheJdkClientsWordsStay() {
+    assertThat(Why.of(new IOException("The call to X failed: HTTP/1.1 header parser received no bytes")))
+        .isEqualTo("The call to X failed: the connection was closed before it answered");
+  }
+
+  @Test
   void wordsInBracketsHaveNoFullStopAtTheEnd() {
     assertThat(Why.inBrackets(new IOException("Could not connect to x:21: refused."))).isEqualTo("Could not connect to x:21: refused");
     assertThat(Why.inBrackets(new IOException("nothing here"))).isEqualTo("nothing here");

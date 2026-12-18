@@ -25,6 +25,11 @@ public final class Why {
       // or just a host name): say what happened
       if (t instanceof java.net.ConnectException) return "the connection was refused";
       // the JDK client's words for a connection closed before any answer came
+      // Said inside the message it came in, so a plugin's own words in front of it stay ("The call to
+      // X failed: the connection was closed before it answered"); plugins that tell an outage from
+      // another trouble by how a message starts keep working.
+      if (m != null && m.contains("HTTP/1.1 header parser received no bytes"))
+        return m.strip().replace("HTTP/1.1 header parser received no bytes", "the connection was closed before it answered");
       if (m != null && m.contains("received no bytes")) return "the connection was closed before it answered";
       if (t instanceof java.net.NoRouteToHostException) return "there is no route to the host";
       if (t instanceof java.net.UnknownHostException && m != null && !m.isBlank() && !m.equals("null"))
