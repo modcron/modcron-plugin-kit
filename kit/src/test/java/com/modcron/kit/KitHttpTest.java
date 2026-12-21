@@ -560,9 +560,9 @@ class KitHttpTest {
       try (KitAnswer a = http.send(KitRequest.get("/x"))) {
         assertThat(memory.held).isEqualTo(13 + 16);
         a.json();
-        // what the parsed tree takes is the Node API's estimate for 13 characters of JSON text, whatever
-        // factor it uses (it was six times, it is twelve): the kit follows it, never a number of its own
-        assertThat(memory.held).isEqualTo(13 + 16 + MemoryEstimate.jsonText(13));
+        // what the parsed tree takes is the node's own tree, counted from the text itself
+        assertThat(memory.held)
+            .isEqualTo(13 + 16 + JsonTreeEstimate.parts("{\"a\":[1,2,3]}").orElseThrow().ownCopy());
       }
       assertThat(memory.held).isZero();
       try (KitAnswer a = http.send(KitRequest.get("/x"))) {

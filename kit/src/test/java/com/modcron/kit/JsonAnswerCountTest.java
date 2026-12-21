@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.modcron.kit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.modcron.node.MemoryLease;
+import com.modcron.node.Overloaded;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.OptionalLong;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * An answer's {@link KitAnswer#json()} grows its working memory by the node's own tree, counted
+ * from the body before it is parsed, for every text of the fixture table in every encoding the
+ * mapper reads; a body that gives no figure is refused without a parse, and the kit's mapper
+ * refuses it too.
+ */
+class JsonAnswerCountTest {
+  static final List<JsonTreeFixtures.Fixture> FIXTURES = JsonTreeEstimateTest.FIXTURES;
+
+  /** The encodings a service may send JSON in, each with and without its byte order mark. */
+  static final List<Map.Entry<String, byte[]>> encodings(String text) {
+    byte[] mark8 = {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
+    byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
+    byte[] marked8 = new byte[mark8.length + utf8.length];
+    System.arraycopy(mark8, 0, marked8, 0, mark8.length);
+    System.arraycopy(utf8, 0, marked8, mark8.length, utf8.length);
+    return List.of(
+        Map.entry("UTF-8", utf8),
+        Map.entry("UTF-8 marked", marked8),
+        Map.entry("UTF-16BE", text.getBytes(StandardCharsets.UTF_16BE)),
+        Map.entry("UTF-16LE", text.getBytes(StandardCharsets.UTF_16LE)),
+        Map.entry("UTF-16 marked", text.getBytes(StandardCharsets.UTF_16)),
+        Map.entry("UTF-16LE marked", ("\uFEFF" + text).getBytes(StandardCharsets.UTF_16LE)),
+        Map.entry("UTF-32BE", text.getBytes(Charset.forName("UTF-32BE"))),
+        Map.entry("UTF-32LE", text.getBytes(Charset.forName("UTF-32LE"))));
+  }
+
+  private static KitAnswer answer(byte[] body, MemoryLease lease, String sent) {
+    return new KitAnswer(200, Map.of("content-type", "application/json"), body, lease, "Example", sent);
+  }
+
+  private static boolean mapperBuilds(byte[] body) {
+    try {
+      KitHttp.JSON.readTree(body);
+      return true;
+    } catch (RuntimeException refused) {
+      return false;
+    }
+  }
+
+  @Test
+  void theOwnTreeOfEveryFixtureIsCountedBeforeTheParseInEveryEncoding() throws Exception {
+    int counted = 0;
+    int refused = 0;
+    for (JsonTreeFixtures.Fixture f : FIXTURES) {
+      if (f.text().isEmpty()) continue; // an empty body is a missing node, counted as nothing
+      OptionalLong figure = JsonTreeEstimateTest.expected(f);
+      for (Map.Entry<String, byte[]> e : encodings(f.text())) {
+        String as = f.name() + " " + e.getKey();
+        byte[] body = e.getValue();
+        KitHttpTest.Ledger memory = new KitHttpTest.Ledger();
+        try (KitAnswer a = answer(body, memory.reserve(body.length), null)) {
+          if (figure.isEmpty()) {
+            assertThatThrownBy(a::json)
+                .as(as)
+                .isInstanceOfSatisfying(
+                    CallFailed.class, x -> assertThat(x.kind()).isEqualTo(CallFailed.Kind.NOT_JSON));
+            assertThat(memory.held).as(as + ": nothing grown").isEqualTo(body.length);
+            assertThat(mapperBuilds(body)).as(as + ": the mapper refuses it too").isFalse();
+            refused++;
+          } else {
+            JsonNode tree = a.json();
+            assertThat(tree).as(as).isEqualTo(KitHttp.JSON.readTree(body));
+            long own = JsonTreeEstimate.parts(f.text()).orElseThrow().ownCopy();
+            assertThat(memory.held - body.length).as(as + ": grown by the own tree").isEqualTo(own);
+            a.json(); // read again: counted once
+            assertThat(memory.held - body.length).as(as + ": counted once").isEqualTo(own);
+            counted++;
+          }
+        }
+        assertThat(memory.held).as(as + ": given back").isZero();
+      }
+    }
+    assertThat(counted).isGreaterThan(300);
+    assertThat(refused).isGreaterThan(80);
+  }
+
+  /** The own tree is the table's figure less the engine's two copies of the lists and objects. */
+  @Test
+  void aListOfSmallRecordsIsCountedAsOneCopy() throws Exception {
+    String records = "[" + "{\"i\":1,\"v\":\"ab\"},".repeat(20_000) + "{\"i\":2}]";
+    byte[] body = records.getBytes(StandardCharsets.UTF_8);
+    JsonTreeEstimate.Parts p = JsonTreeEstimate.parts(records).orElseThrow();
+    KitHttpTest.Ledger memory = new KitHttpTest.Ledger();
+    try (KitAnswer a = answer(body, memory.reserve(body.length), null)) {
+      a.json();
+      assertThat(memory.held - body.length)
+          .isEqualTo(p.ownCopy())
+          .isEqualTo(JsonTreeEstimate.estimate(records).getAsLong() - 2 * p.containers());
+    }
+  }
+
+  /** A body with words after its value is refused without a tree: the parse is never begun. */
+  @Test
+  void trailingWordsAfterAHugeValueAreRefusedWithoutAParse() throws Exception {
+    String records = "[" + "{\"i\":1},".repeat(200_000) + "{\"i\":2}] junk";
+    byte[] body = records.getBytes(StandardCharsets.UTF_8);
+    KitHttpTest.Ledger memory = new KitHttpTest.Ledger();
+    try (KitAnswer a = answer(body, memory.reserve(body.length), null)) {
+      assertThatThrownBy(a::json).isInstanceOf(CallFailed.class);
+      assertThat(memory.held).isEqualTo(body.length);
+    }
+  }
+
+  /**
+   * No room for the tree: the server's refusal as it is, or, for an answer to a call that may have
+   * been carried out, said so in the kit's words with the server's after them.
+   */
+  @Test
+  void noRoomForTheTreeIsTheServersRefusalInWords() throws Exception {
+    byte[] body = "[{\"a\":1},{\"a\":2}]".getBytes(StandardCharsets.UTF_8);
+    MemoryLease full =
+        new MemoryLease() {
+          @Override
+          public long bytes() {
+            return body.length;
+          }
+
+          @Override
+          public void grow(long more) {
+            throw new Overloaded("more than this server can ever give one node");
+          }
+
+          @Override
+          public com.modcron.node.Attachment attachment(String n, String t, byte[] b) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public void close() {}
+        };
+    try (KitAnswer a = answer(body, full, null)) {
+      assertThatThrownBy(a::json)
+          .isInstanceOf(Overloaded.class)
+          .hasMessageContaining("can ever give one node");
+    }
+    try (KitAnswer a = answer(body, full, "the POST to /x")) {
+      assertThatThrownBy(a::json)
+          .isInstanceOfSatisfying(
+              CallFailed.class, x -> assertThat(x.kind()).isEqualTo(CallFailed.Kind.TOO_LARGE))
+          .hasMessageContaining("can ever give one node");
+    }
+  }
+}

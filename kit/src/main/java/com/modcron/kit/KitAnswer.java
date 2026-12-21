@@ -2,7 +2,6 @@
 package com.modcron.kit;
 
 import com.modcron.node.Attachment;
-import com.modcron.node.MemoryEstimate;
 import com.modcron.node.MemoryLease;
 import com.modcron.node.Message;
 import java.nio.charset.StandardCharsets;
@@ -82,10 +81,13 @@ public final class KitAnswer implements AutoCloseable {
 
   /**
    * The body parsed as JSON; a missing node for an empty body. The working memory is grown first by
-   * what the parsed tree takes ({@link MemoryEstimate#jsonText}).
+   * what the parsed tree takes, counted from the body itself before it is parsed: the node's own
+   * tree, as the kit's copy of the JSON tree estimate counts it. A body that does not read whole as
+   * JSON is refused without being parsed, so no tree is built for it.
    *
    * @throws CallFailed ({@link CallFailed.Kind#NOT_JSON}) if it is not JSON
-   * @throws com.modcron.node.Overloaded if the server has no working memory for it now
+   * @throws com.modcron.node.Overloaded if the server has no working memory for it now, or never
+   *     has that much for one node (the words say which)
    */
   public JsonNode json() throws CallFailed {
     byte[] b = bytes();
@@ -93,8 +95,12 @@ public final class KitAnswer implements AutoCloseable {
       return JsonNodeFactory.instance.missingNode();
     }
     if (!parsed) {
+      java.util.Optional<JsonTreeEstimate.Parts> tree = JsonTreeEstimate.parts(b, encodingOf(b));
+      if (tree.isEmpty()) {
+        throw notJson();
+      }
       try {
-        lease.grow(MemoryEstimate.jsonText(b.length));
+        lease.grow(tree.get().ownCopy());
       } catch (com.modcron.node.Overloaded e) {
         if (sent == null) {
           throw e;
@@ -107,19 +113,48 @@ public final class KitAnswer implements AutoCloseable {
     try {
       return KitHttp.JSON.readTree(b);
     } catch (RuntimeException e) {
-      if (sent != null) {
-        throw CallFailed.sentButUnread(
-            CallFailed.Kind.NOT_JSON, sent, "it is not JSON (" + contentType() + ")", status, null);
-      }
-      throw new CallFailed(
-          CallFailed.Kind.NOT_JSON,
-          "The answer from " + service + " is not JSON (" + contentType() + ")",
-          status,
-          null,
-          false,
-          "",
-          null);
+      throw notJson();
     }
+  }
+
+  private CallFailed notJson() {
+    if (sent != null) {
+      return CallFailed.sentButUnread(
+          CallFailed.Kind.NOT_JSON, sent, "it is not JSON (" + contentType() + ")", status, null);
+    }
+    return new CallFailed(
+        CallFailed.Kind.NOT_JSON,
+        "The answer from " + service + " is not JSON (" + contentType() + ")",
+        status,
+        null,
+        false,
+        "",
+        null);
+  }
+
+  /**
+   * The encoding JSON bytes are in, as Jackson tells it when it reads bytes: a byte order mark, or
+   * else where the first bytes are zero (JSON text starts with an ASCII character); UTF-8 otherwise.
+   */
+  static java.nio.charset.Charset encodingOf(byte[] b) {
+    int b0 = b.length > 0 ? b[0] & 0xFF : -1;
+    int b1 = b.length > 1 ? b[1] & 0xFF : -1;
+    int b2 = b.length > 2 ? b[2] & 0xFF : -1;
+    int b3 = b.length > 3 ? b[3] & 0xFF : -1;
+    if (b0 == 0x00 && b1 == 0x00 && b2 == 0xFE && b3 == 0xFF) return java.nio.charset.Charset.forName("UTF-32BE");
+    if (b0 == 0xFF && b1 == 0xFE && b2 == 0x00 && b3 == 0x00) return java.nio.charset.Charset.forName("UTF-32LE");
+    if (b0 == 0xFE && b1 == 0xFF) return StandardCharsets.UTF_16BE;
+    if (b0 == 0xFF && b1 == 0xFE) return StandardCharsets.UTF_16LE;
+    if (b0 == 0xEF && b1 == 0xBB && b2 == 0xBF) return StandardCharsets.UTF_8;
+    if (b.length >= 4) {
+      if (b0 == 0 && b1 == 0 && b2 == 0 && b3 != 0) return java.nio.charset.Charset.forName("UTF-32BE");
+      if (b0 != 0 && b1 == 0 && b2 == 0 && b3 == 0) return java.nio.charset.Charset.forName("UTF-32LE");
+    }
+    if (b.length >= 2) {
+      if (b0 == 0 && b1 != 0) return StandardCharsets.UTF_16BE;
+      if (b0 != 0 && b1 == 0) return StandardCharsets.UTF_16LE;
+    }
+    return StandardCharsets.UTF_8;
   }
 
   /**
