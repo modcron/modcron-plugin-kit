@@ -22,7 +22,7 @@ import tools.jackson.databind.node.LongNode;
 /**
  * The small-heap limit test's work, run by {@link SmallHeapTest} in a JVM of its own at 128 MB: a
  * real engine with working memory as a server at that heap sets it ({@link SmallServer}, 16 MiB),
- * and two pollers in one flow reading answers right at the 10 MB answer cap at the same time, each
+ * and two pollers in one flow reading answers of 10 MB (the answer cap there once was) at the same time, each
  * sent on as an attachment made from the answer's working memory (no copy). The server's working
  * memory lets one large answer in at a time; the other poller is told the server is busy and tries
  * again next time, so the JVM never runs out of memory. Prints what each poller sent; exits 0 when
@@ -110,7 +110,7 @@ public final class TwoPollersAtTheCap {
     AS_ATTACHMENT = args.length > 0 && args[0].equals("attachment");
     // an attachment of 11 MiB, sent without a length: over the share, under the attachment cap,
     // and fitting alone (twice it) at this heap
-    long cap = AS_ATTACHMENT ? 11L * 1024 * 1024 : KitHttp.DEFAULT_ANSWER_CAP;
+    long cap = AS_ATTACHMENT ? 11L * 1024 * 1024 : 10L * 1024 * 1024;
     long heapMib = Runtime.getRuntime().maxMemory() >> 20;
     List<SmallServer.Arrived> arrived;
     System.out.println(

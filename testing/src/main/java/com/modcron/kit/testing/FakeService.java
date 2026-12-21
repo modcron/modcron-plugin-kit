@@ -127,8 +127,8 @@ public final class FakeService implements AutoCloseable {
 
     /**
      * 200 with a JSON body of exactly {@code bytes} bytes, made as it is sent (never held whole by
-     * the fake): {@code prefix}, then 'x' up to the size, then {@code suffix}. For answers at the
-     * answer cap, such as {@code ("{\"text\":\"", 10 << 20, "\"}")}. Sent without a length
+     * the fake): {@code prefix}, then 'x' up to the size, then {@code suffix}. For large answers of
+     * a size, such as {@code ("{\"text\":\"", 10 << 20, "\"}")}. Sent without a length
      * (chunked) unless {@link #withLength}.
      */
     public static Answer generated(String prefix, long bytes, String suffix) {

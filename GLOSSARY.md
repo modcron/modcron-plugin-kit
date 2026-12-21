@@ -6,8 +6,10 @@ context, working memory) mean what the Modcron Node API says they mean.
 **Answer** — What a service sends back to a call: a status, headers and a body. _Avoid_: response (except for the JDK's
 own `HttpResponse`).
 
-**Answer cap** — The most bytes of an answer a client reads: 10 MB by default, 50 MB for an answer asked for as an
-attachment (the attachment cap). A larger answer is an error in words, never an out-of-memory. _Avoid_: limit, max size.
+**Answer cap** — The most bytes of an answer a client reads, when the plugin sets one (where the service documents a
+limit); an answer has none by default: it is read as far as the server's working memory has room for it and for the
+tree its JSON parses to. 50 MB for an answer asked for as an attachment (the attachment cap). A larger answer, or one
+the server has no room for, is an error in words, never an out-of-memory. _Avoid_: limit, max size.
 
 **Busy** — The server is short of room for a poll: no working memory, the flow backed up, or the context full. The
 trigger raises its alarm, keeps its saved place and tries again next time, counting nothing towards failing.

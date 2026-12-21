@@ -136,7 +136,7 @@ public final class PollerMatrix {
   private Function<Message, String> itemId = m -> m.payload().path("id").asString();
   private String account;
   private Duration interval = Duration.ofSeconds(60);
-  private long answerCap = KitHttp.DEFAULT_ANSWER_CAP;
+  private long answerCap = KitHttp.NO_ANSWER_CAP;
   private String output = "out";
   private boolean longPolls;
   private final List<Case> extra = new ArrayList<>();
@@ -193,7 +193,7 @@ public final class PollerMatrix {
     return this;
   }
 
-  /** The trigger's answer cap, if not the kit's default. */
+  /** The trigger's answer cap, if it sets one (an answer has none by default). */
   public PollerMatrix answerCap(long bytes) {
     this.answerCap = bytes;
     return this;
@@ -230,11 +230,13 @@ public final class PollerMatrix {
     cases.add(broken("poll call -> 500", Expect.OUTAGE, s -> Answer.status(500, "oops")));
     cases.add(broken("poll call -> 503", Expect.OUTAGE, s -> Answer.status(503, "down")));
     cases.add(broken("poll call -> connection dropped", Expect.OUTAGE, s -> Answer.dropped()));
-    cases.add(
-        broken(
-            "poll call -> 200 over the answer cap",
-            Expect.STUCK,
-            s -> Answer.generated("{\"x\":\"", answerCap + 1, "\"}")));
+    if (answerCap != KitHttp.NO_ANSWER_CAP) {
+      cases.add(
+          broken(
+              "poll call -> 200 over the answer cap",
+              Expect.STUCK,
+              s -> Answer.generated("{\"x\":\"", answerCap + 1, "\"}")));
+    }
     cases.add(
         broken(
             "poll call -> 200 not JSON",

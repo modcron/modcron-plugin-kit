@@ -64,10 +64,12 @@ import tools.jackson.databind.json.JsonMapper;
  *       seconds; each wait is at most {@link #MAX_WAIT}, with at most {@link #MAX_TRIES} tries in
  *       all. A service that asks for a longer wait is not tried again at once: the error says how
  *       long it asked for ({@link CallFailed#retryAfter()}), so a poller waits that long.
- *   <li><b>Answer caps.</b> An answer is read up to the answer cap (10 MB by default); one asked
- *       for as an attachment ({@link KitRequest#asAttachment()}) up to the attachment cap (50 MB by
- *       default). A larger answer is an error in words, never an out-of-memory. Its bytes are held
- *       under the node's working memory ({@code host.memory()}).
+ *   <li><b>Answer caps.</b> An answer is read as far as the server's working memory has room for
+ *       it, or up to an answer cap the plugin sets ({@link Builder#answerCap}; none by default);
+ *       one asked for as an attachment ({@link KitRequest#asAttachment()}) up to the attachment
+ *       cap (50 MB by default). A larger answer, or one the server has no room for, is an error in
+ *       words, never an out-of-memory. Its bytes are held under the node's working memory ({@code
+ *       host.memory()}), and so is the tree {@link KitAnswer#json()} parses it to.
  *   <li><b>Paths</b> stay under the service's base address (see {@link BaseAddress}); an address
  *       with user info is refused.
  *   <li><b>Secrets</b> (given to the builder or the request) are blanked in every error, log line
@@ -89,7 +91,23 @@ import tools.jackson.databind.json.JsonMapper;
  * a JDK client of its own, shut down at {@link #close}.
  */
 public final class KitHttp implements AutoCloseable {
-  /** The answer cap by default: 10 MB. */
+  /**
+   * No answer cap: an answer is read as far as the server's working memory has room for it.
+   * The default.
+   */
+  public static final long NO_ANSWER_CAP = Long.MAX_VALUE;
+
+  /** The most bytes one answer can be held in: the largest array the JVM makes. */
+  static final long MOST_BYTES = Integer.MAX_VALUE - 8;
+
+  /**
+   * What the answer cap was by default before there was none: 10 MB.
+   *
+   * @deprecated an answer has no cap by default ({@link #NO_ANSWER_CAP}); the server's working
+   *     memory bounds it. Set a cap of the plugin's own with {@link Builder#answerCap} where the
+   *     service documents one.
+   */
+  @Deprecated
   public static final long DEFAULT_ANSWER_CAP = 10L * 1024 * 1024;
 
   /** The attachment cap by default: 50 MB. */
@@ -376,7 +394,7 @@ public final class KitHttp implements AutoCloseable {
       throw failed(s, CallFailed.Kind.NOT_ON_SERVICE, Why.of(e), 0, null, false, "");
     }
     boolean safe = r.safeToRepeat();
-    long cap = r.attachment ? attachmentCap : answerCap;
+    long cap = Math.min(r.attachment ? attachmentCap : answerCap, MOST_BYTES);
     Duration limit = r.timeout != null ? r.timeout : timeout;
     boolean tokenRefreshed = false;
     for (int attempt = 1; ; attempt++) {
@@ -1239,7 +1257,7 @@ public final class KitHttp implements AutoCloseable {
     private final BaseAddress base;
     private String service = "the service";
     private Duration timeout = DEFAULT_TIMEOUT;
-    private long answerCap = DEFAULT_ANSWER_CAP;
+    private long answerCap = NO_ANSWER_CAP;
     private long attachmentCap = DEFAULT_ATTACHMENT_CAP;
     private int maxTries = MAX_TRIES;
     private Duration maxWait = MAX_WAIT;
@@ -1274,7 +1292,10 @@ public final class KitHttp implements AutoCloseable {
       return this;
     }
 
-    /** The most bytes of an answer that are read (10 MB by default). */
+    /**
+     * The most bytes of an answer that are read: none by default ({@link #NO_ANSWER_CAP}), as far
+     * as the server's working memory has room. Set one where the service documents a limit.
+     */
     public Builder answerCap(long bytes) {
       this.answerCap = bytes;
       return this;
