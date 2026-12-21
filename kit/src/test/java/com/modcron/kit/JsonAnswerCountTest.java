@@ -91,6 +91,35 @@ class JsonAnswerCountTest {
     assertThat(refused).isGreaterThan(80);
   }
 
+  /**
+   * Characters before or after the value: the count gives a figure exactly where the kit's mapper
+   * builds a tree (blanks, one byte order mark first), none where it refuses (other controls,
+   * spaces past ASCII, a mark last), and json() follows the mapper.
+   */
+  @Test
+  void aCharacterBeforeOrAfterTheValueIsCountedAsTheMapperReadsIt() throws Exception {
+    String records = "[" + "{\"i\":1},".repeat(1000) + "{\"i\":2}]";
+    for (char c : "\u000B\u000C\u0000\u001F\u0085\u00A0\u2028\u3000\uFEFF \t\r\n".toCharArray()) {
+      for (String text : List.of(c + records, records + c)) {
+        String as = String.format("U+%04X %s", (int) c, text.startsWith(records) ? "after" : "before");
+        byte[] body = text.getBytes(StandardCharsets.UTF_8);
+        boolean builds = mapperBuilds(body);
+        assertThat(JsonTreeEstimate.parts(body, KitAnswer.encodingOf(body)).isPresent())
+            .as(as)
+            .isEqualTo(builds);
+        KitHttpTest.Ledger memory = new KitHttpTest.Ledger();
+        try (KitAnswer a = answer(body, memory.reserve(body.length), null)) {
+          if (builds) {
+            assertThat(a.json()).as(as).isEqualTo(KitHttp.JSON.readTree(body));
+          } else {
+            assertThatThrownBy(a::json).as(as).isInstanceOf(CallFailed.class);
+            assertThat(memory.held).as(as).isEqualTo(body.length);
+          }
+        }
+      }
+    }
+  }
+
   /** The own tree is the table's figure less the engine's two copies of the lists and objects. */
   @Test
   void aListOfSmallRecordsIsCountedAsOneCopy() throws Exception {

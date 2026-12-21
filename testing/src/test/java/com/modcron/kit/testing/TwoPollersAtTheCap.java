@@ -29,7 +29,8 @@ import tools.jackson.databind.node.LongNode;
  * both sent every item whole, 1 otherwise.
  *
  * <p>Arguments: {@code length} (answers with a Content-Length), {@code chunked} (without), or
- * {@code attachment} (files of 11 MiB without a length, asked for as attachments).
+ * {@code attachment} (files of 11 MB without a length, asked for as attachments); then, if given,
+ * the size of each answer in bytes.
  */
 public final class TwoPollersAtTheCap {
   /** Items each poller sends. */
@@ -111,6 +112,9 @@ public final class TwoPollersAtTheCap {
     // an attachment of 11 MiB, sent without a length: over the share, under the attachment cap,
     // and fitting alone (twice it) at this heap
     long cap = AS_ATTACHMENT ? 11L * 1024 * 1024 : 10L * 1024 * 1024;
+    if (args.length > 1) {
+      cap = Long.parseLong(args[1]); // a size of the caller's, such as one scaled to a larger heap
+    }
     long heapMib = Runtime.getRuntime().maxMemory() >> 20;
     List<SmallServer.Arrived> arrived;
     System.out.println(

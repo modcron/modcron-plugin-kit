@@ -18,14 +18,6 @@ import java.util.concurrent.TimeUnit;
  * and the runs of each.
  */
 public final class JsonAnswersAt512 {
-  /** The options the image gives a server with a 512 MB heap. */
-  static final List<String> IMAGE_512 =
-      List.of(
-          "-Xmx512m",
-          "-XX:+UseG1GC",
-          "-XX:G1PeriodicGCInterval=300000",
-          "-XX:TrimNativeHeapInterval=5000",
-          "-XX:+ExitOnOutOfMemoryError");
 
   /** The exit code of a JVM that ran out of memory with {@code -XX:+ExitOnOutOfMemoryError}. */
   static final int OUT_OF_MEMORY = 3;
@@ -39,8 +31,14 @@ public final class JsonAnswersAt512 {
     }
   }
 
-  /** A JSON body of exactly {@code bytes} bytes of this shape (padded with spaces at the end). */
+  /**
+   * A JSON body of exactly {@code bytes} bytes of this shape (padded with spaces at the end); a
+   * shape {@code led-<shape>} is that shape after one vertical tab, which the kit's mapper refuses.
+   */
   static String body(String shape, int bytes) {
+    if (shape.startsWith("led-")) {
+      return "\u000B" + body(shape.substring(4), bytes - 1);
+    }
     StringBuilder b = new StringBuilder(bytes);
     if (shape.equals("text")) {
       b.append("{\"text\":\"");
@@ -81,7 +79,7 @@ public final class JsonAnswersAt512 {
         fake.on("GET", "/f" + i, s -> Answer.json(json));
       }
       List<String> cmd = new ArrayList<>(List.of(java));
-      cmd.addAll(IMAGE_512);
+      cmd.addAll(Heap512.OPTIONS);
       cmd.addAll(
           List.of(
               "-cp",
