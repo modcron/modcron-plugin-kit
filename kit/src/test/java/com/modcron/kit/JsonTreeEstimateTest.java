@@ -142,6 +142,49 @@ class JsonTreeEstimateTest {
     assertThat(reserve).as("about what the tree takes").isGreaterThan(strict / 2);
   }
 
+  /**
+   * The figure is in two parts, the lists and objects of one copy and the values held once: the
+   * table's figure is three copies of the first and the second once; the node's own tree is one of
+   * each. For every fixture, as text and as bytes.
+   */
+  @Test
+  void theFigureIsThreeCopiesOfTheListsAndObjectsAndTheValuesOnce() {
+    for (JsonTreeFixtures.Fixture f : FIXTURES) {
+      for (var parts :
+          List.of(
+              JsonTreeEstimate.parts(f.text()),
+              JsonTreeEstimate.parts(f.text().getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8))) {
+        OptionalLong expected = expected(f);
+        assertThat(parts.isPresent()).as(f.name()).isEqualTo(expected.isPresent());
+        if (parts.isEmpty()) continue;
+        JsonTreeEstimate.Parts p = parts.get();
+        assertThat(JsonTreeEstimate.COPIES * p.containers() + p.values())
+            .as(f.name())
+            .isEqualTo(expected.getAsLong());
+        assertThat(p.withCopies()).as(f.name()).isEqualTo(expected.getAsLong());
+        assertThat(p.ownCopy()).as(f.name()).isEqualTo(p.containers() + p.values());
+      }
+    }
+  }
+
+  /**
+   * [1] by hand, from the sizes: a list and its first array, a copy; the tree's start and an int,
+   * once.
+   */
+  @Test
+  void theOwnCopyOfAOneItemListByHand() {
+    JsonTreeEstimate.Parts p = JsonTreeEstimate.parts("[1]").orElseThrow();
+    long array =
+        (JsonTreeEstimate.Sizes.ARRAY
+                + JsonTreeEstimate.Sizes.PLACE * JsonTreeEstimate.Sizes.ARRAY_FIRST_PLACES
+                + 7)
+            / 8
+            * 8;
+    assertThat(p.containers()).isEqualTo(JsonTreeEstimate.Sizes.LIST + array);
+    assertThat(p.values()).isEqualTo(JsonTreeEstimate.Sizes.TREE + JsonTreeEstimate.Sizes.INT);
+    assertThat(p.ownCopy()).isEqualTo(p.containers() + p.values());
+  }
+
   @Test
   void textGivesTheFigureOfEveryFixture() {
     assertThat(FIXTURES).hasSizeGreaterThan(40);

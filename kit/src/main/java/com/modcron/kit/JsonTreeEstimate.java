@@ -112,19 +112,34 @@ final class JsonTreeEstimate {
     return TYPICAL_PER_CHAR * chars + Sizes.TREE;
   }
 
-  static java.util.OptionalLong estimate(CharSequence json) {
+  /**
+   * A count in its two parts: the lists and objects of one copy, which the node's own tree and each
+   * copy the engine makes hold, and the values (texts, numbers, names), held once.
+   */
+  record Parts(long containers, long values) {
+    /** The tree as the node holds it: one copy. */
+    long ownCopy() {
+      return containers + values;
+    }
+
+    /** The node's tree and the engine's copies of it, as the Node API's estimate gives it. */
+    long withCopies() {
+      return COPIES * containers + values;
+    }
+  }
+
+  /** What JSON text parses to, in its parts; empty when the default mapper builds no tree. */
+  static java.util.Optional<Parts> parts(CharSequence json) {
     Objects.requireNonNull(json, "json");
     // one leading byte order mark is not counted as JSON: without this, the parse stopped on it
-    // and the figure was 64 for any text (a door that reserved this figure and then parsed bytes,
-    // whose mark Jackson skips, held 64 bytes for a 15 MB tree)
+    // and the figure was 64 for any text (a reader that reserved this figure and then parsed
+    // bytes, whose mark Jackson skips, held 64 bytes for a 15 MB tree)
     CharSequence text = json.length() > 0 && json.charAt(0) == BOM ? new After(json, 1) : json;
     return count(new CharSequenceReader(text), new InMemory(text));
   }
 
-  /** The byte order mark, as a decoder gives it. */
-  private static final char BOM = '\uFEFF';
-
-  static java.util.OptionalLong estimate(byte[] json, Charset charset) {
+  /** {@link #parts(CharSequence)} for JSON text held as bytes in this charset. */
+  static java.util.Optional<Parts> parts(byte[] json, Charset charset) {
     Objects.requireNonNull(json, "json");
     Objects.requireNonNull(charset, "charset");
     // two decodings of the same bytes, a piece at a time: one for the parser, one for the scan
@@ -134,6 +149,26 @@ final class JsonTreeEstimate {
     return count(
         new AfterMark(new InputStreamReader(new ByteArrayInputStream(json), charset)),
         new Forward(new AfterMark(new InputStreamReader(new ByteArrayInputStream(json), charset))));
+  }
+
+  private static java.util.OptionalLong withCopies(java.util.Optional<Parts> parts) {
+    return parts.isPresent()
+        ? java.util.OptionalLong.of(parts.get().withCopies())
+        : java.util.OptionalLong.empty();
+  }
+
+  /** The Node API's figure: the node's tree and the engine's copies; empty when none is built. */
+  static java.util.OptionalLong estimate(CharSequence json) {
+    Objects.requireNonNull(json, "json");
+    return withCopies(parts(json));
+  }
+
+  /** The byte order mark, as a decoder gives it. */
+  private static final char BOM = '\uFEFF';
+
+  /** {@link #estimate(CharSequence)} for JSON text held as bytes in this charset. */
+  static java.util.OptionalLong estimate(byte[] json, Charset charset) {
+    return withCopies(parts(json, charset));
   }
 
   /** A text from a place on, with nothing copied. */
@@ -280,7 +315,7 @@ final class JsonTreeEstimate {
     public void close() {}
   }
 
-  private static java.util.OptionalLong count(Reader reader, Source source) {
+  private static java.util.Optional<Parts> count(Reader reader, Source source) {
     Containers c = new Containers();
     long values = Sizes.TREE;
     Set<String> names = new HashSet<>();
@@ -292,7 +327,7 @@ final class JsonTreeEstimate {
       for (JsonToken t; (t = p.nextToken()) != null; ) {
         // a second value, or anything after the first: a JSON mapper refuses the text
         // (FAIL_ON_TRAILING_TOKENS, on by default), so no tree is built and there is no figure
-        if (whole) return java.util.OptionalLong.empty();
+        if (whole) return java.util.Optional.empty();
         if (t.isStructStart()) depth++;
         else if (t.isStructEnd()) depth--;
         if (depth == 0 && t != JsonToken.PROPERTY_NAME) whole = true;
@@ -345,9 +380,9 @@ final class JsonTreeEstimate {
     } catch (RuntimeException notJson) {
       // not read whole as JSON: no figure (a small one would tell a more lenient parser that a
       // tree of megabytes costs bytes)
-      return java.util.OptionalLong.empty();
+      return java.util.Optional.empty();
     }
-    return java.util.OptionalLong.of(COPIES * c.bytes + values);
+    return java.util.Optional.of(new Parts(c.bytes, values));
   }
 
   private static boolean wide(String s) {
