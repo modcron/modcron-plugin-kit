@@ -168,6 +168,23 @@ class JsonTreeEstimateTest {
   }
 
   /**
+   * Past the field names kept apart (by count, and by their characters), every further new name is
+   * counted each time it comes, as the Node API counts it. The figures are the Node API 0.22.0's
+   * ({@code MemoryEstimate.jsonTree} at 9023ed93) for the same texts.
+   */
+  @Test
+  void namesPastTheKeptOnesAreCountedEachTime() {
+    StringBuilder b = new StringBuilder("[");
+    for (int i = 0; i < JsonTreeEstimate.DISTINCT_NAMES; i++) b.append("{\"a").append(i).append("\":1},");
+    String pastTheCount = b.append("{\"zz\":1},{\"zz\":1}]").toString();
+    assertThat(JsonTreeEstimate.estimate(pastTheCount)).hasValue(6_810_208);
+    String a = "a".repeat(40_000);
+    String z = "b".repeat(40_000); // with a, past the characters kept apart
+    String pastTheChars = "[{\"" + a + "\":1},{\"" + z + "\":1},{\"" + z + "\":1},{\"" + a + "\":1}]";
+    assertThat(JsonTreeEstimate.estimate(pastTheChars)).hasValue(122_936);
+  }
+
+  /**
    * A tree already built is counted as its text is: the lists and objects of one copy, for every
    * fixture the mapper reads.
    */

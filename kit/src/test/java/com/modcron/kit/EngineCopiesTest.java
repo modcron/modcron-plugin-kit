@@ -33,6 +33,20 @@ class EngineCopiesTest {
   /** Whether the items have no key. */
   static volatile boolean keyless;
 
+  /** Whether only the first item has a key (the rest none). */
+  static volatile boolean keyedFirst;
+
+  /**
+   * Whether the second round looks at the working memory first (all of the node's share given
+   * at once, so nothing of the first round may be held) and then sends one more item.
+   */
+  static volatile boolean probe;
+
+  /** The second round's look: whether the whole share was given. */
+  static volatile Boolean shareFree;
+
+  static volatile com.modcron.node.TriggerHost<?> trigger;
+
   /** The working memory left free while the trigger runs (the rest held); none held if negative. */
   static volatile long free = -1;
 
@@ -61,6 +75,7 @@ class EngineCopiesTest {
 
     @Override
     protected void started(com.modcron.node.TriggerHost<Config> host) {
+      trigger = host;
       if (free >= 0) {
         held = host.memory().reserve(host.memory().share() - free);
       }
@@ -76,6 +91,15 @@ class EngineCopiesTest {
 
     @Override
     protected Page poll(Poll<Config> poll) {
+      if (!poll.firstRun() && probe && poll.place().asLong() == 1) {
+        try (var all = trigger.memory().reserve(trigger.memory().share())) {
+          shareFree = true;
+        } catch (com.modcron.node.Overloaded held) {
+          shareFree = false;
+        }
+        var p = payload(records).put("id", "r4");
+        return Page.last(List.of(Page.Item.of("r4", p)), LongNode.valueOf(2));
+      }
       if (!poll.firstRun() && poll.place().asLong() >= 1) {
         return Page.last(List.of(), poll.place());
       }
@@ -83,7 +107,8 @@ class EngineCopiesTest {
       for (int k = 1; k <= items; k++) {
         String id = items == 1 ? "r" : "r" + k;
         var p = payload(records).put("id", id);
-        page.add(keyless ? new Page.Item(null, "out", p) : Page.Item.of(id, p));
+        boolean noKey = keyless || (keyedFirst && k > 1);
+        page.add(noKey ? new Page.Item(null, "out", p) : Page.Item.of(id, p));
       }
       return Page.last(page, LongNode.valueOf(1));
     }
@@ -191,6 +216,53 @@ class EngineCopiesTest {
       free = -1;
       items = 1;
       keyless = false;
+    }
+  }
+
+  /**
+   * A round with room for every item of its page sends them all; when it ends, the working memory
+   * it held for their copies is all given back (the node's whole share is free in the next round),
+   * and the next round sends again.
+   */
+  @Test
+  void aRoundGivesBackAllItHeldForTheCopiesAndTheNextOneSends() {
+    records = 1_000;
+    items = 3;
+    probe = true;
+    shareFree = null;
+    long copies = PollingTrigger.engineCopies(payload(records));
+    try (NodeHarness h = start(8 * copies + (1 << 20))) {
+      assertThat(PollingTriggerTest.sent(h)).containsExactly("r1", "r2", "r3");
+      PollingTriggerTest.tick(h);
+      assertThat(shareFree).as("the whole share free in the next round").isTrue();
+      assertThat(PollingTriggerTest.sent(h)).containsExactly("r1", "r2", "r3", "r4");
+    } finally {
+      items = 1;
+      probe = false;
+    }
+  }
+
+  /**
+   * A page whose first item has a key and the later ones none, under the squeeze: it counts as a
+   * page with items without a key, so each item's copies are held only while it is sent; all
+   * arrive in the first round, each once.
+   */
+  @Test
+  void aPageWithAKeyFirstAndNoneLaterIsNeverSentTwice() {
+    records = 2_000;
+    items = 3;
+    keyedFirst = true;
+    long copies = PollingTrigger.engineCopies(payload(records));
+    free = copies + copies / 2; // room for one item's copies, not for two
+    try (NodeHarness h = start(4 * copies)) {
+      assertThat(PollingTriggerTest.sent(h)).containsExactly("r1", "r2", "r3");
+      assertThat(h.alarm()).isNull();
+      PollingTriggerTest.tick(h);
+      assertThat(PollingTriggerTest.sent(h)).containsExactly("r1", "r2", "r3");
+    } finally {
+      free = -1;
+      items = 1;
+      keyedFirst = false;
     }
   }
 }
