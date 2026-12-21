@@ -1,0 +1,56 @@
+# Copied unchanged below this line from modcron-node-api 0.22.0 (v0.22.0, commit 9023ed93), src/test/resources/com/modcron/node/json-tree-fixtures.txt. A change to the figures comes as a new table there; copy it whole and update this line.
+# name<TAB>figure<TAB>text. Figures are produced by the standard plugin's Json.treeEstimate; the same file is held in both repositories. A figure of - means none: the text does not read whole as JSON for Jackson's default mapper.
+record-small	1224	[{"i":1,"v":"ab"}]
+records-small-many	3552	[{"i":1,"v":"ab"},{"i":2,"v":"cd"},{"i":3,"v":"ef"},{"i":4,"v":"gh"}]
+record-long	3312	{"id":1234567,"name":"Ada Lovelace","email":"ada@example.com","active":true,"tags":["a","b","c"],"address":{"city":"London","zip":"N1"},"score":9.5,"note":null}
+record-with-spaces	1496	{ "id" : 1 ,<<nl>>  "name" : "Ada" ,<<nl>><<tab>>"tags" : [ "a" , "b" ] }<<nl>>
+records-many	40792	[<<50*{"i":1,"v":"ab"},>>{"i":2,"v":"cd"}]
+text-short	128	"abc"
+text-in-list	544	["abc","defgh","i"]
+text-long	16416	["<<2000*abcdefgh>>"]
+text-latin1	504	["caf\u00e9 na\u00efve","café naïve"]
+text-wide	504	["€uro","日本語のテキスト"]
+text-wide-long	6416	["<<1000*日本語>>"]
+text-supplementary	424	["😀😀😀"]
+text-escape-heavy	2016	["<<200*\n\"\\\t>>"]
+text-escape-unicode	1616	["<<100*\u20ac\u00e9>>"]
+text-empty	480	["",""]
+text-last-in-record	776	{"k":"v"}
+number-int	432	[1,-2,300,2147483647,-2147483648]
+number-long	424	[2147483648,-2147483649,9223372036854775807]
+number-big	692	[9223372036854775808,123456789012345678901234567890,<<10*12345678901234567890>>]
+number-float	472	[1.5,-0.25,1e10,1E-5,3.14159265358979323846264338327950288]
+literals	352	[true,false,null,true,false,null]
+empty-lists	832	[[],[],[],[]]
+empty-lists-many	13672	[<<100*[],>>[]]
+empty-objects	1408	[{},{},{},{}]
+empty-objects-many	28216	[<<100*{},>>{}]
+empty-mixed	2848	{"a":[],"b":{},"c":[[]],"d":{"e":{}}}
+nested	1728	{"k":[1,"v",{"x":null}]}
+nested-records	5352	{"a":{"b":{"c":{"d":[1,2,{"e":"f"}]}}},"g":[[1,2],[3,4],[[5]]]}
+list-past-ten	816	[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]
+object-past-twelve	3000	{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"i":9,"j":10,"k":11,"l":12,"m":13,"n":14}
+names-repeated	15768	[<<20*{"name":1,"other":2},>>{"name":3}]
+names-distinct	3008	[{"a":1},{"b":1},{"c":1},{"d":1}]
+names-wide	1632	[{"名前":1},{"名前":2}]
+deep-50	14480	<<50*[>>1<<50*]>>
+deep-200	57680	<<200*[>>1<<200*]>>
+deep-201	24064	<<201*[>>1<<201*]>>
+deep-objects	18128	<<30*{"k":>>1<<30*}>>
+root-number	80	42
+root-null	64	null
+whitespace-only	64	<<nl>>   <<tab>>
+empty-text	64	
+not-json-word	64	hello world
+not-json-truncated-list	232	[1,2,"ab
+not-json-truncated-string	200	["abc
+not-json-after-value	384	[1,2] garbage
+not-json-trailing-comma	216	[1,2,]
+not-json-single-quotes	184	['a','b']
+not-json-comment	200	[1,/* c */2]
+not-json-nan	184	[NaN,1]
+not-json-mismatch	528	{"a":[1,2}
+trailing-object-words	-	{"a":1} junk
+trailing-two-lists	-	[1] [2]
+trailing-two-objects	-	{"a":1} {"b":2}
+trailing-two-numbers	-	1 2
