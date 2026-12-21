@@ -59,7 +59,7 @@ public final class JsonAnswersChild {
 
     @Override
     protected void started(TriggerHost<Config> host) {
-      http = KitHttp.of(host, host.config().base()).service(serviceName(host.config())).build();
+      http = client(host, host.config().base()).service(serviceName(host.config())).build();
     }
 
     @Override
