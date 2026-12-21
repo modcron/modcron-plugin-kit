@@ -718,7 +718,10 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
    * Reads pages from the saved place, sends their items and saves the place after each. Before an
    * item is sent, the working memory grows by the copies the engine makes of its payload's lists
    * and objects, held until the round ends: no room for them now is {@link Overloaded} (busy, the
-   * place kept, tried again next time); more than the server can ever give says so in its words.
+   * place kept, tried again next time, from the first item not yet sent); more than the server can
+   * ever give says so in its words. On a page with an item without a key (which a busy round
+   * would send again), each item's copies are held only while it is sent, so the items sent before
+   * never take the room of the next.
    */
   private int pollPages(TriggerHost<C> host, boolean byHand) throws Exception {
     com.modcron.node.MemoryLease[] copies = new com.modcron.node.MemoryLease[1];
@@ -764,23 +767,35 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       Remembered r = remembered;
       Set<String> sent = Objects.equals(r.place(), place) ? r.keys() : newKeys();
       remembered = new Remembered(place, sent);
+      boolean keyless = page.items().stream().anyMatch(i -> i.key() == null);
       for (Page.Item item : page.items()) {
         if (item.key() != null && sent.contains(item.key())) {
           continue; // sent before; its place was not saved
         }
         long more = engineCopies(item.payload());
+        com.modcron.node.MemoryLease alone = null;
         if (more > 0) {
-          if (copies[0] == null) {
+          if (keyless) {
+            // an item sent again after a busy round cannot be told from new: nothing held for
+            // the items before it may make this one busy, so each holds its own, given back
+            alone = host.memory().reserve(more);
+          } else if (copies[0] == null) {
             copies[0] = host.memory().reserve(more);
           } else {
             copies[0].grow(more);
           }
         }
-        Message m = host.newMessage(item.payload());
-        for (Attachment a : item.attachments()) {
-          m = m.withAttachment(a);
+        try {
+          Message m = host.newMessage(item.payload());
+          for (Attachment a : item.attachments()) {
+            m = m.withAttachment(a);
+          }
+          host.emit(item.output(), m);
+        } finally {
+          if (alone != null) {
+            alone.close();
+          }
         }
-        host.emit(item.output(), m);
         sentNow++;
         if (item.key() != null && sent.size() < MAX_REMEMBERED) {
           sent.add(item.key());

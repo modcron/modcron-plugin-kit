@@ -30,6 +30,9 @@ class EngineCopiesTest {
   /** The items on the page. */
   static volatile int items = 1;
 
+  /** Whether the items have no key. */
+  static volatile boolean keyless;
+
   /** The working memory left free while the trigger runs (the rest held); none held if negative. */
   static volatile long free = -1;
 
@@ -79,7 +82,8 @@ class EngineCopiesTest {
       List<Page.Item> page = new java.util.ArrayList<>();
       for (int k = 1; k <= items; k++) {
         String id = items == 1 ? "r" : "r" + k;
-        page.add(Page.Item.of(id, payload(records).put("id", id)));
+        var p = payload(records).put("id", id);
+        page.add(keyless ? new Page.Item(null, "out", p) : Page.Item.of(id, p));
       }
       return Page.last(page, LongNode.valueOf(1));
     }
@@ -163,6 +167,30 @@ class EngineCopiesTest {
     } finally {
       free = -1;
       items = 1;
+    }
+  }
+
+  /**
+   * The same squeeze on a page whose items have no key, which a busy round would send again: each
+   * item's copies are held only while it is sent, so the items sent before never make the next
+   * busy; all arrive in the first round, each once.
+   */
+  @Test
+  void itemsWithoutAKeyUnderTheSameSqueezeAreNeverSentTwice() {
+    records = 2_000;
+    items = 3;
+    keyless = true;
+    long copies = PollingTrigger.engineCopies(payload(records));
+    free = copies + copies / 2; // room for one item's copies, not for two
+    try (NodeHarness h = start(4 * copies)) {
+      assertThat(PollingTriggerTest.sent(h)).containsExactly("r1", "r2", "r3");
+      assertThat(h.alarm()).isNull();
+      PollingTriggerTest.tick(h);
+      assertThat(PollingTriggerTest.sent(h)).containsExactly("r1", "r2", "r3");
+    } finally {
+      free = -1;
+      items = 1;
+      keyless = false;
     }
   }
 }
