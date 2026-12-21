@@ -714,8 +714,30 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     return ROUNDS_BEGUN.get() == ROUNDS_ENDED.get();
   }
 
-  /** Reads pages from the saved place, sends their items and saves the place after each. */
+  /**
+   * Reads pages from the saved place, sends their items and saves the place after each. Before an
+   * item is sent, the working memory grows by the copies the engine makes of its payload's lists
+   * and objects, held until the round ends: no room for them now is {@link Overloaded} (busy, the
+   * place kept, tried again next time); more than the server can ever give says so in its words.
+   */
   private int pollPages(TriggerHost<C> host, boolean byHand) throws Exception {
+    com.modcron.node.MemoryLease[] copies = new com.modcron.node.MemoryLease[1];
+    try {
+      return sendPages(host, byHand, copies);
+    } finally {
+      if (copies[0] != null) {
+        copies[0].close();
+      }
+    }
+  }
+
+  /** The working memory of the engine's copies of a payload: its lists and objects, copied. */
+  static long engineCopies(JsonNode payload) {
+    return payload == null ? 0 : (JsonTreeEstimate.COPIES - 1) * JsonTreeEstimate.containers(payload);
+  }
+
+  private int sendPages(TriggerHost<C> host, boolean byHand, com.modcron.node.MemoryLease[] copies)
+      throws Exception {
     int sentNow = 0;
     Context ctx = host.context(Context.Level.NODE);
     JsonNode place = unsaved != null ? unsaved : ctx.get(PLACE_KEY);
@@ -745,6 +767,14 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       for (Page.Item item : page.items()) {
         if (item.key() != null && sent.contains(item.key())) {
           continue; // sent before; its place was not saved
+        }
+        long more = engineCopies(item.payload());
+        if (more > 0) {
+          if (copies[0] == null) {
+            copies[0] = host.memory().reserve(more);
+          } else {
+            copies[0].grow(more);
+          }
         }
         Message m = host.newMessage(item.payload());
         for (Attachment a : item.attachments()) {

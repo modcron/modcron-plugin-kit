@@ -408,7 +408,7 @@ final class JsonTreeEstimate {
 
     void open(boolean object) {
       item();
-      bytes += object ? Sizes.OBJECT : Sizes.LIST;
+      bytes += opened(object);
       if (depth == counts.length) {
         counts = Arrays.copyOf(counts, depth * 2);
         objects = Arrays.copyOf(objects, depth * 2);
@@ -423,16 +423,45 @@ final class JsonTreeEstimate {
 
     void close() {
       long n = counts[--depth];
-      if (n == 0) return;
-      if (objects[depth]) {
-        long table = Sizes.TABLE_FIRST_PLACES;
-        while (n > table * 3 / 4) table *= 2;
-        bytes += Sizes.TABLE + Sizes.PLACE * table + Sizes.ENTRY * n;
-      } else {
-        long places = Sizes.ARRAY_FIRST_PLACES;
-        while (places < n) places += places >> 1;
-        bytes += (Sizes.ARRAY + Sizes.PLACE * places + 7) / 8 * 8;
+      bytes += closed(objects[depth], n);
+    }
+  }
+
+  /** An object or a list, before its items. */
+  private static long opened(boolean object) {
+    return object ? Sizes.OBJECT : Sizes.LIST;
+  }
+
+  /** The table of an object with {@code n} fields, or the array of a list with {@code n} items. */
+  private static long closed(boolean object, long n) {
+    if (n == 0) return 0;
+    if (object) {
+      long table = Sizes.TABLE_FIRST_PLACES;
+      while (n > table * 3 / 4) table *= 2;
+      return Sizes.TABLE + Sizes.PLACE * table + Sizes.ENTRY * n;
+    }
+    long places = Sizes.ARRAY_FIRST_PLACES;
+    while (places < n) places += places >> 1;
+    return (Sizes.ARRAY + Sizes.PLACE * places + 7) / 8 * 8;
+  }
+
+  /**
+   * The lists and objects of one copy of a tree already built, as {@link Parts#containers()}
+   * counts them from its text: what each copy the engine makes of it holds besides the values it
+   * shares. Walks the tree once, keeping only the lists and objects still to visit.
+   */
+  static long containers(tools.jackson.databind.JsonNode tree) {
+    long bytes = 0;
+    java.util.ArrayDeque<tools.jackson.databind.JsonNode> next = new java.util.ArrayDeque<>();
+    next.push(tree);
+    while (!next.isEmpty()) {
+      tools.jackson.databind.JsonNode n = next.pop();
+      if (!n.isContainer()) continue;
+      bytes += opened(n.isObject()) + closed(n.isObject(), n.size());
+      for (tools.jackson.databind.JsonNode child : n.values()) {
+        if (child.isContainer()) next.push(child);
       }
     }
+    return bytes;
   }
 }

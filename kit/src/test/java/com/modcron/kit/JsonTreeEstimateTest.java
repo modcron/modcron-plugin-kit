@@ -168,6 +168,23 @@ class JsonTreeEstimateTest {
   }
 
   /**
+   * A tree already built is counted as its text is: the lists and objects of one copy, for every
+   * fixture the mapper reads.
+   */
+  @Test
+  void aBuiltTreeHasTheListsAndObjectsItsTextCounts() {
+    int trees = 0;
+    for (JsonTreeFixtures.Fixture f : FIXTURES) {
+      var parts = JsonTreeEstimate.parts(f.text());
+      if (parts.isEmpty()) continue;
+      var tree = KitHttp.JSON.readTree(f.text());
+      assertThat(JsonTreeEstimate.containers(tree)).as(f.name()).isEqualTo(parts.get().containers());
+      trees++;
+    }
+    assertThat(trees).isGreaterThan(40);
+  }
+
+  /**
    * [1] by hand, from the sizes: a list and its first array, a copy; the tree's start and an int,
    * once.
    */
