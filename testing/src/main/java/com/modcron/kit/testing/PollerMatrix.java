@@ -236,6 +236,14 @@ public final class PollerMatrix {
               "poll call -> 200 over the answer cap",
               Expect.STUCK,
               s -> Answer.generated("{\"x\":\"", answerCap + 1, "\"}")));
+    } else {
+      // no cap: an answer is read as far as the server has room; a large JSON answer cut short
+      // takes the row's place (the same count of rows either way)
+      cases.add(
+          broken(
+              "poll call -> 200 JSON cut short",
+              Expect.STUCK,
+              s -> Answer.generated("{\"x\":\"", 1 << 20, "")));
     }
     cases.add(
         broken(
