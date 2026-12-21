@@ -27,13 +27,14 @@ class EngineCopiesTest {
   /** The records in the large item. */
   static volatile int records = 10_000;
 
-  /** Whether the trigger holds a little working memory of its own while polling. */
-  static volatile boolean holdSome;
+  /** The items on the page. */
+  static volatile int items = 1;
+
+  /** The working memory left free while the trigger runs (the rest held); none held if negative. */
+  static volatile long free = -1;
 
   static volatile com.modcron.node.MemoryLease held;
 
-  /** The engine's copies of the large item. */
-  static volatile long copiesNeeded;
 
   /** A trigger with one item: a list of small records, made in the poll. */
   @NodeType(id = "kit-records", name = "Records", category = "triggers")
@@ -57,9 +58,8 @@ class EngineCopiesTest {
 
     @Override
     protected void started(com.modcron.node.TriggerHost<Config> host) {
-      if (holdSome) {
-        // all but half of what the item's copies need is held: no room for them now
-        held = host.memory().reserve(host.memory().share() - copiesNeeded / 2);
+      if (free >= 0) {
+        held = host.memory().reserve(host.memory().share() - free);
       }
     }
 
@@ -76,12 +76,12 @@ class EngineCopiesTest {
       if (!poll.firstRun() && poll.place().asLong() >= 1) {
         return Page.last(List.of(), poll.place());
       }
-      ArrayNode list = JsonNodeFactory.instance.arrayNode();
-      for (int i = 0; i < records; i++) {
-        list.addObject().put("i", i);
+      List<Page.Item> page = new java.util.ArrayList<>();
+      for (int k = 1; k <= items; k++) {
+        String id = items == 1 ? "r" : "r" + k;
+        page.add(Page.Item.of(id, payload(records).put("id", id)));
       }
-      var payload = JsonNodeFactory.instance.objectNode().put("id", "r").set("records", list);
-      return Page.last(List.of(Page.Item.of("r", payload)), LongNode.valueOf(1));
+      return Page.last(page, LongNode.valueOf(1));
     }
   }
 
@@ -90,12 +90,14 @@ class EngineCopiesTest {
     PollingTriggerTest.await(PollingTrigger::noRoundUnderWay);
   }
 
-  static JsonNode payload(int n) {
+  static tools.jackson.databind.node.ObjectNode payload(int n) {
     ArrayNode list = JsonNodeFactory.instance.arrayNode();
     for (int i = 0; i < n; i++) {
       list.addObject().put("i", i);
     }
-    return JsonNodeFactory.instance.objectNode().put("id", "r").set("records", list);
+    var o = JsonNodeFactory.instance.objectNode().put("id", "r");
+    o.set("records", list);
+    return o;
   }
 
   NodeHarness start(long workMemory) {
@@ -127,15 +129,40 @@ class EngineCopiesTest {
   @Test
   void withoutRoomForTheCopiesNothingIsSentAndThePlaceIsKept() {
     records = 10_000;
-    holdSome = true;
     long copies = PollingTrigger.engineCopies(payload(records));
-    copiesNeeded = copies;
+    free = copies / 2; // half of what the item's copies need: no room for them now
     try (NodeHarness h = start(2 * copies)) {
       assertThat(PollingTriggerTest.sent(h)).isEmpty();
       assertThat(h.context(Context.Level.NODE).get(PollingTrigger.PLACE_KEY)).isNull();
       assertThat(h.alarm()).as("busy").isNotNull();
     } finally {
-      holdSome = false;
+      free = -1;
+    }
+  }
+
+  /**
+   * Three items that fit one at a time but not together: the round that finds no room for the
+   * next ends busy, and the next round starts from that item with nothing held for the ones
+   * before. All arrive, in order, each once.
+   */
+  @Test
+  void itemsThatFitOneAtATimeAllArriveInOrderEachOnce() {
+    records = 2_000;
+    items = 3;
+    long copies = PollingTrigger.engineCopies(payload(records));
+    free = copies + copies / 2; // room for one item's copies, not for two
+    try (NodeHarness h = start(4 * copies)) {
+      // the poll at start sends the first, finds no room for the second, and ends busy
+      assertThat(PollingTriggerTest.sent(h)).containsExactly("r1");
+      assertThat(h.alarm()).as("busy").isNotNull();
+      for (int t = 0; t < 6 && PollingTriggerTest.sent(h).size() < 3; t++) {
+        PollingTriggerTest.tick(h);
+      }
+      assertThat(PollingTriggerTest.sent(h)).containsExactly("r1", "r2", "r3");
+      assertThat(h.context(Context.Level.NODE).get(PollingTrigger.PLACE_KEY).asLong()).isEqualTo(1);
+    } finally {
+      free = -1;
+      items = 1;
     }
   }
 }
