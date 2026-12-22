@@ -402,7 +402,6 @@ public final class PollerMatrix {
         if (c.expect() == Expect.UPGRADE) {
           tick(h);
           h.restart();
-          h.advance(Duration.ZERO); // the poll at start: the tick at once runs at an advance
           Ticks.awaitQuiet();
           String second = newItem.apply(fake);
           tick(h);
@@ -548,7 +547,6 @@ public final class PollerMatrix {
   private NodeHarness startAndWait(NodeHarness.Builder b) {
     long before = PollingTrigger.roundsEnded();
     NodeHarness h = b.start();
-    h.advance(Duration.ZERO); // the poll at start is a tick at once, which runs at an advance
     Ticks.await(
         () -> PollingTrigger.roundsEnded() > before && PollingTrigger.noRoundUnderWay(),
         "the poll at start");

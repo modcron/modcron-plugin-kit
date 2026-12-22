@@ -113,7 +113,6 @@ class RealHostWaitsTest {
   void aPollersClientWaitsWithTheTriggersOwnWaits() throws Exception {
     service.then(Reply.of(429, "slow down", "Retry-After", "1"), Reply.of(200, "{\"n\":3}"));
     try (NodeHarness h = NodeHarness.of(Poller.class).config(Map.of("base", service.base())).start()) {
-      h.advance(java.time.Duration.ZERO); // the poll at start: a tick due at once
       assertThat(h.next("out").payload().path("n").asInt()).isEqualTo(3);
       assertThat(h.report().crashes()).isZero();
       assertThat(service.asked()).hasSize(2);

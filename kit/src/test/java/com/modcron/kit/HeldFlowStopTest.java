@@ -39,6 +39,12 @@ class HeldFlowStopTest {
     public void start(TriggerHost<Config> host) throws Exception {
       super.start(ServerTicks.of(host));
     }
+
+    @Override
+    protected com.modcron.kit.Page poll(Poll<Config> poll) throws Exception {
+      ServerTicks.LAST.set(Thread.currentThread()); // the poll's thread, whoever made it
+      return super.poll(poll);
+    }
   }
 
   @BeforeEach
@@ -63,7 +69,6 @@ class HeldFlowStopTest {
             .accessToken("acc", "tok-1")
             .startingAt(Instant.parse("2026-12-05T00:00:00Z"))
             .start()) {
-      h.advance(Duration.ZERO); // the poll at start: nothing yet
       PollingTriggerTest.await(
           () -> standIn.asked().size() >= 1 && PollingTrigger.noRoundUnderWay());
       List<String> want = new ArrayList<>();
@@ -106,16 +111,14 @@ class HeldFlowStopTest {
   }
 
   /**
-   * A stop while the poll (here the poll at start, a tick of the
-   * engine's schedule) waits for room after the held node ends within the drain window (1 s),
+   * A stop while the poll (here the poll at start, on a thread of the trigger's own) waits for room after the held node ends within the drain window (1 s),
    * ends the poll's wait, raises no alarm; resumed, every item arrives.
    */
   static void stopEndsTheWaitAndEveryItemArrives(
       NodeHarness h, java.util.function.Function<Message, String> id, List<String> want)
       throws Exception {
     hold(h);
-    h.restart(); // a server start: the poll at start is a tick due at once
-    h.advance(Duration.ZERO);
+    h.restart(); // a server start: the poll at start is at once
     Thread inEmit = ServerTicks.awaitWaiting();
     assertThat(inEmit).as("a poll at start waiting for room").isNotNull();
     assertThat(h.alarm()).as("a wait for room is no refusal").isNull();
@@ -131,7 +134,6 @@ class HeldFlowStopTest {
     assertThat(h.alarm()).isNull();
 
     h.engine().operate().perform("harness", COLLECTOR, "resume", null);
-    h.advance(Duration.ZERO); // the new listener's poll at start
     List<String> got = new ArrayList<>();
     long end = System.nanoTime() + Duration.ofSeconds(30).toNanos();
     while (System.nanoTime() < end && !got.containsAll(want)) {

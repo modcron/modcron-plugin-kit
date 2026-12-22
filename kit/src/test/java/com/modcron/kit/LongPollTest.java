@@ -101,12 +101,10 @@ class LongPollTest {
   }
 
   /**
-   * The poll at start is a tick due at once, which the harness runs at the next advance on the
-   * thread that advances: here a thread of its own, as a server runs each tick, so a poll the
-   * service holds open does not hold the test.
+   * The poll at start runs at once on a thread of the trigger's own, so a poll the service holds
+   * open does not hold the test.
    */
   static NodeHarness pollAtStart(NodeHarness h) {
-    Thread.ofVirtual().name("test-clock").start(() -> h.advance(Duration.ZERO));
     return h;
   }
 

@@ -141,7 +141,6 @@ class WebPageTest {
             .service("acc", new Feed.Account("me"))
             .accessToken("acc", "tok")
             .start()) {
-      h.advance(java.time.Duration.ZERO); // the poll at start: a tick due at once
       PollingTriggerTest.await(() -> h.alarm() != null);
       String feed = WORDS.replace("Example", "Feed");
       assertThat(h.alarm().text()).contains(feed).doesNotContain("<").doesNotContain("internal");
