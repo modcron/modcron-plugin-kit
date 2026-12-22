@@ -59,6 +59,9 @@ import tools.jackson.databind.node.ObjectNode;
  *       deploy and an enable alike; the engine's ticks then follow, one interval after the start.
  *       In long-poll mode the polls of the loop run on a thread of the trigger's own too (see
  *       {@link #longPolls}).
+ *       A plugin that extends this class needs to do nothing for it. A schedule made by hand has no tick
+ *       due at once after an enable: a trigger that must run as soon as it starts runs once in its
+ *       own {@code start()}, as this class does.
  *   <li><b>Disabled and stopped</b>: a disabled trigger is stopped (no ticks, no poll); enabling
  *       starts it anew from the saved place and polls at once. A stop ends a poll's waits at once
  *       and the poll between two pages.
@@ -379,9 +382,9 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
    * Polls at once, on a thread of its own, then on each tick of the engine's schedule, which
    * counts from the start: the first tick is one interval on. The poll at once is the same after a
    * server start, a deploy and an enable (the engine gives a schedule's first tick after an enable
-   * on its beat, never at once, so the schedule cannot make it). The poll at once is not made
+   * on its schedule, never at once, so the schedule cannot make it). The poll at once is not made
    * inside the engine's call into the node, so what the engine keeps of a call (such as the HTTP
-   * it sent) is not told to belong to the node for that poll.
+   * it sent) is not attributed to the node for that poll.
    */
   @Override
   public void start(TriggerHost<C> host) throws Exception {
@@ -398,7 +401,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       Duration every = interval(host.config());
       // The engine's ticks count from now: the first is one interval on, whether this start is a
       // server start, a deploy or an enable (after an enable the engine gives a schedule its first
-      // tick on its beat, never at once). The poll at once is the trigger's own, below.
+      // tick on its schedule, never at once). The poll at once is the trigger's own, below.
       Registration r = host.schedule().every(every, host.now(), run -> round(host, every));
       ticks = r;
       if (stopped) {
@@ -580,7 +583,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       // the waiting. The loop's polls run on a thread of the
       // trigger's own, so the tick returns. They cannot be ticks: a tick is the engine's call into
       // the node and must return, while the loop lasts as long as all is well; the Node API has no
-      // one-off tick; and a schedule registered after an enable gets its first tick on its beat,
+      // one-off tick; and a schedule registered after an enable gets its first tick on its schedule,
       // never at once, so a tick per poll would wait an interval between polls. Trouble ends the
       // loop and goes back to the ticks and their waits.
       try {
