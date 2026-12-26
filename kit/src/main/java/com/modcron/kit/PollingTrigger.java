@@ -946,8 +946,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
             + signInInARow
             + " polls in a row ("
             + Why.inBrackets(e)
-            + "). Polling has stopped; sign the service in again, then reset or deploy the node.",
-        e);
+            + "). Polling has stopped; sign the service in again, then reset or deploy the node.");
   }
 
   private void stuck(TriggerHost<C> host, Duration every, Instant began, Throwable e) {
@@ -981,8 +980,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
               + at
               + " with the same error: "
               + Why.of(e)
-              + ". Polling has stopped; reset or deploy the node to start it again.",
-          e);
+              + ". Polling has stopped; reset or deploy the node to start it again.");
       return;
     }
     waitAfter(began, backoff(stuckInARow, MAX_STUCK_WAIT), every);
@@ -1007,7 +1005,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     }
   }
 
-  private void fail(TriggerHost<C> host, String text, Throwable e) {
+  private void fail(TriggerHost<C> host, String text) {
     host.log().error(text, null);
     stop(host);
     host.fail(new NodeError(text));

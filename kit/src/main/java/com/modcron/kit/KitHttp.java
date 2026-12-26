@@ -465,7 +465,7 @@ public final class KitHttp implements AutoCloseable {
         throw failed(
             s,
             kind,
-            what + realRun(kind, null, neverSent || safe),
+            what + realRun(kind, neverSent || safe),
             0,
             null,
             !neverSent && !safe,
@@ -578,7 +578,7 @@ public final class KitHttp implements AutoCloseable {
             s,
             CallFailed.Kind.NO_ANSWER,
             safe
-                ? what + realRun(CallFailed.Kind.NO_ANSWER, null, true)
+                ? what + realRun(CallFailed.Kind.NO_ANSWER, true)
                 : CallFailed.sentWords(
                     sent,
                     e instanceof HttpTimeoutException
@@ -661,7 +661,7 @@ public final class KitHttp implements AutoCloseable {
           what
               + (unknown
                   ? NOT_REPEATED
-                  : realRun(CallFailed.Kind.UNAVAILABLE, retryAfter, isGateway(status))),
+                  : realRun(CallFailed.Kind.UNAVAILABLE, isGateway(status))),
           status,
           retryAfter,
           unknown,
@@ -700,7 +700,7 @@ public final class KitHttp implements AutoCloseable {
   }
 
   /** What a simulated call adds: what a real run would have done; empty in a real run. */
-  private String realRun(CallFailed.Kind kind, Duration retryAfter, boolean wouldRetry) {
+  private String realRun(CallFailed.Kind kind, boolean wouldRetry) {
     if (!simulating || !wouldRetry) {
       return "";
     }
