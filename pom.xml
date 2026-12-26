@@ -31,6 +31,7 @@
     <!-- The Modcron build whose engine and test harness the tests run on (not the Node API). -->
     <modcron.version>0.3.0-SNAPSHOT</modcron.version>
     <jackson.version>3.3.0</jackson.version>
+    <pmd.version>7.30.0</pmd.version>
     <!-- Proxy sign-in on a tunnel: tests build clients before any harness may have cleared it. -->
     <kit.test.argLine>-Djdk.http.auth.tunneling.disabledSchemes=none</kit.test.argLine>
   </properties>
@@ -72,6 +73,34 @@
   <build>
     <pluginManagement>
       <plugins>
+        <!-- A parameter of a private method that nothing reads fails the build (scripts/pmd-rules.xml). -->
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-pmd-plugin</artifactId>
+          <version>3.28.0</version>
+          <configuration>
+            <rulesets>
+              <ruleset>${project.basedir}/../scripts/pmd-rules.xml</ruleset>
+            </rulesets>
+            <includeTests>true</includeTests>
+            <linkXRef>false</linkXRef>
+            <printFailingErrors>true</printFailingErrors>
+            <!-- a source PMD cannot parse is not checked: fail, do not pass over it -->
+            <skipPmdError>false</skipPmdError>
+          </configuration>
+          <executions>
+            <execution>
+              <id>unused-private-parameters</id>
+              <phase>verify</phase>
+              <goals><goal>check</goal></goals>
+            </execution>
+          </executions>
+          <!-- Pinned: the plugin brings PMD 7.17.0, which cannot read the class files of Java 26 and 27. -->
+          <dependencies>
+            <dependency><groupId>net.sourceforge.pmd</groupId><artifactId>pmd-core</artifactId><version>${pmd.version}</version></dependency>
+            <dependency><groupId>net.sourceforge.pmd</groupId><artifactId>pmd-java</artifactId><version>${pmd.version}</version></dependency>
+          </dependencies>
+        </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-compiler-plugin</artifactId>
@@ -79,6 +108,10 @@
           <configuration>
             <release>26</release>
             <parameters>true</parameters>
+            <!-- a {@link}, @param or @throws that names nothing fails the build -->
+            <compilerArgs>
+              <arg>-Xdoclint:reference</arg>
+            </compilerArgs>
           </configuration>
         </plugin>
         <plugin>
