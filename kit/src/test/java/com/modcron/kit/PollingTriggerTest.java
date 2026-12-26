@@ -327,16 +327,16 @@ class PollingTriggerTest {
     sent.put("place", 1);
     sent.putArray("keys").add("b");
     Seeded.seed = Map.of(PollingTrigger.PLACE_KEY, IntNode.valueOf(1), PollingTrigger.SENT_KEY, sent);
+    long before = PollingTrigger.roundsEnded();
     try (NodeHarness h =
         NodeHarness.of(Seeded.class)
             .config(Map.of("base", standIn.base(), "pollSeconds", 60, "account", "acc"))
             .service("acc", new Feed.Account("me"))
             .accessToken("acc", "tok-1")
             .start()) {
-      // The first start put the state there (before its poll); the start after it, a server start
-      // on the new version, takes it up and polls at once.
-      long before = PollingTrigger.roundsEnded();
-      h.restart();
+      // The state is there before the start, as a server start on the new version finds it: the
+      // start takes it up and polls at once. Seeded later, the poll at once ran without it and sent
+      // a key again.
       await(() -> PollingTrigger.roundsEnded() > before && PollingTrigger.noRoundUnderWay());
       assertThat(sent(h)).containsExactly("c");
       assertThat(h.context(Context.Level.NODE).get(PollingTrigger.PLACE_KEY).asLong()).isEqualTo(3);
@@ -373,22 +373,22 @@ class PollingTriggerTest {
   }
 
   /**
-   * The feed trigger whose first start puts node context as an earlier version left it, for the
-   * start after it to take up.
+   * The feed trigger that puts node context as an earlier version left it, before it takes up what
+   * it remembers: the seeding must come first, or the poll at once starts without it.
    */
   @com.modcron.node.NodeType(id = "kit-feed-in-seeded", name = "Feed In", category = "triggers")
   public static class Seeded extends Feed.In {
     static volatile Map<String, tools.jackson.databind.JsonNode> seed;
 
     @Override
-    protected void started(com.modcron.node.TriggerHost<Config> host) {
+    public void start(com.modcron.node.TriggerHost<Config> host) throws Exception {
       Map<String, tools.jackson.databind.JsonNode> s = seed;
       if (s != null) {
         seed = null; // once
         Context ctx = host.context(Context.Level.NODE);
         s.forEach(ctx::set);
       }
-      super.started(host);
+      super.start(host);
     }
   }
 
