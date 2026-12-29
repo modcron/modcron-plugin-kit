@@ -254,6 +254,31 @@ class PollingTriggerTest {
     }
   }
 
+  /** For plugins that sort a failure themselves, also with the deprecated name. */
+  @ParameterizedTest(name = "after {0} in between the count starts again: {1}")
+  @CsvSource({"STUCK, true", "OPERATOR_MUST_CHANGE, true", "BUSY, false", "OUTAGE, false"})
+  void whatAPluginTakesAFailureForDecidesWhetherTheCountStartsAgain(
+      PollingTrigger.Trouble inBetween, boolean again) {
+    Sorting.teapot = inBetween;
+    try (NodeHarness h =
+        start(
+            NodeHarness.of(Sorting.class)
+                .config(Map.of("base", standIn.base(), "pollSeconds", 60, "account", "acc"))
+                .service("acc", new Feed.Account("me"))
+                .accessToken("acc", "tok-1"))) {
+      feed.trouble = a -> Reply.of(401, "who?");
+      for (int i = 0; i < 4; i++) {
+        tick(h);
+      }
+      feed.trouble = a -> Reply.of(418, "teapot");
+      tick(h);
+      feed.trouble = a -> Reply.of(401, "who?");
+      tick(h);
+      assertThat(h.alarm().text())
+          .startsWith(again ? "Feed refused the sign-in (" : "Polling has stopped");
+    }
+  }
+
   @Test
   void aPollByHandThatWorksStartsATriggerThatGaveUpAgain() throws Exception {
     try (NodeHarness h = start(harness())) {
@@ -577,6 +602,17 @@ class PollingTriggerTest {
         s.forEach(ctx::set);
       }
       super.start(host);
+    }
+  }
+
+  /** The feed trigger with a sorting of its own: a 418 is what the test says. */
+  @com.modcron.node.NodeType(id = "kit-feed-in-sorting", name = "Feed In", category = "triggers")
+  public static class Sorting extends Feed.In {
+    static volatile Trouble teapot;
+
+    @Override
+    protected Trouble trouble(Throwable e) {
+      return e instanceof CallFailed f && f.status() == 418 ? teapot : super.trouble(e);
     }
   }
 
