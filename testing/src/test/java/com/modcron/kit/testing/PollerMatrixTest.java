@@ -58,6 +58,12 @@ class PollerMatrixTest {
   /** A trigger that takes every failure for an outage: it signs in for ever. */
   @NodeType(id = "example-in-patient", name = "Example In", category = "triggers")
   public static class AllOutage extends Example.In {
+    // The matrix looks at which ticks poll, so the waits must be exact, not spread.
+    @Override
+    protected double jitter() {
+      return 1.0;
+    }
+
     @Override
     public Sleeper waits() {
       return d -> {};
