@@ -17,10 +17,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * The trigger's waits in an outage, in numbers, on the harness's clock (which moves only when the
- * test moves it): they grow 2, 4, 8 … s up to {@link PollingTrigger#MAX_OUTAGE_WAIT}, and are never
- * shorter than what the service asked for in {@code Retry-After}, nor longer than that maximum.
- * With no jitter and a tick every second, the gaps between polls are the waits exactly.
+ * The trigger's waits in trouble, in numbers, on the harness's clock (which moves only when the
+ * test moves it). With no jitter and a tick every second, the gaps between polls are the waits
+ * exactly: they grow 2, 4, 8 … s to the kind's maximum less the room kept for the jitter.
  */
 class WaitsTest {
   static final Instant START = Instant.parse("2026-12-08T08:00:00Z");
@@ -67,10 +66,14 @@ class WaitsTest {
   }
 
   void start() {
+    start(1);
+  }
+
+  void start(int pollSeconds) {
     long before = PollingTrigger.roundsEnded();
     h =
         NodeHarness.of(Even.class)
-            .config(Map.of("base", standIn.base(), "pollSeconds", 1, "account", "acc"))
+            .config(Map.of("base", standIn.base(), "pollSeconds", pollSeconds, "account", "acc"))
             .service("acc", new Feed.Account("me"))
             .accessToken("acc", "tok")
             .startingAt(START)
@@ -101,15 +104,74 @@ class WaitsTest {
   }
 
   @Test
-  void outageWaitsDoubleFrom2SecondsUpTo15Minutes() {
+  void waitsOnAServiceThatAnswersNotNowGrowToMaxOutageWait() {
     feed.trouble = a -> Reply.of(503, "down");
     start();
     assertThat(gapsUntil(12))
-        .containsExactly(2L, 4L, 8L, 16L, 32L, 64L, 128L, 256L, 512L, 900L, 900L);
+        .containsExactly(2L, 4L, 8L, 16L, 32L, 64L, 128L, 256L, 512L, 750L, 750L);
     assertThat(h.log())
         .anyMatch(l -> l.contains("(try 1, next in about 2 s)"))
-        .anyMatch(l -> l.contains("(try 7, next in about 2 min)"))
-        .anyMatch(l -> l.contains("(try 10, next in about 15 min)"));
+        .anyMatch(l -> l.contains("(try 7, next in about 2 min)"));
+  }
+
+  @Test
+  void waitsOnAServiceThatCannotBeReachedGrowToMaxUnreachableWait() {
+    feed.trouble = a -> Reply.dropped();
+    start();
+    assertThat(gapsUntil(9)).containsExactly(2L, 4L, 8L, 16L, 32L, 50L, 50L, 50L);
+  }
+
+  @Test
+  void anIntervalLongerThanTheMaximumIsKept() {
+    feed.trouble = a -> Reply.dropped();
+    start(120);
+    for (int i = 0; i < 12; i++) {
+      long before = PollingTrigger.roundsEnded();
+      h.advance(Duration.ofMinutes(2));
+      PollingTriggerTest.await(
+          () -> PollingTrigger.roundsEnded() > before && PollingTrigger.noRoundUnderWay());
+    }
+    List<Instant> p = polls(asked);
+    assertThat(p).hasSize(13);
+    assertThat(Duration.between(p.getFirst(), p.getLast())).isEqualTo(Duration.ofMinutes(24));
+  }
+
+  @Test
+  void waitsForAnOperatorGrowToMaxStuckWait() {
+    feed.trouble = a -> Reply.of(404, "gone");
+    start();
+    assertThat(gapsUntil(11)).containsExactly(2L, 4L, 8L, 16L, 32L, 64L, 128L, 250L, 250L, 250L);
+  }
+
+  @Test
+  void theFirstNotNowAfterALongTimeAwayIsTriedAgainSoon() {
+    feed.trouble = a -> Reply.dropped();
+    start();
+    gapsUntil(12);
+    feed.trouble = a -> Reply.of(503, "warming up");
+    List<Long> gaps = gapsUntil(15);
+    // the wait after the last drop, then the 503's own: 2, 4
+    assertThat(gaps.subList(11, 14)).containsExactly(50L, 2L, 4L);
+  }
+
+  @Test
+  void theJitterNeverTakesAWaitPastItsMaximum() {
+    Most t = new Most();
+    for (Duration max :
+        List.of(
+            PollingTrigger.MAX_UNREACHABLE_WAIT,
+            PollingTrigger.MAX_OUTAGE_WAIT,
+            PollingTrigger.MAX_STUCK_WAIT)) {
+      assertThat(t.backoff(30, max)).isEqualTo(max);
+    }
+  }
+
+  /** Feed In with the largest jitter. */
+  public static class Most extends Feed.In {
+    @Override
+    protected double jitter() {
+      return 1.2;
+    }
   }
 
   @Test

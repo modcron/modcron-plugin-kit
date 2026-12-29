@@ -44,6 +44,16 @@ final class Feed {
     /** Set by a test: the poll says the service is not set up yet, in these words. */
     static volatile String notSetUp;
 
+    /** What the last failed poll was taken for. */
+    static volatile Trouble sorted;
+
+    @Override
+    protected Trouble trouble(Throwable e) {
+      Trouble t = super.trouble(e);
+      sorted = t;
+      return t;
+    }
+
     /** The waits of its calls, which pass at once in these tests. */
     static final List<Duration> WAITED = new CopyOnWriteArrayList<>();
 

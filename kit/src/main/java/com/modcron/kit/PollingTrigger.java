@@ -43,18 +43,22 @@ import tools.jackson.databind.node.ObjectNode;
  *       page is read again, also across a stop and a start. The place is kept under {@link
  *       #PLACE_KEY}, the same in every version of the plugin; an older version's place is taken
  *       over through {@link #upgradePlace}.
- *   <li><b>Three kinds of trouble, told apart</b> ({@link Trouble}): an <i>outage</i> (the service
- *       is unreachable, throttling or answers 5xx) raises the alarm and keeps trying with a growing
- *       wait, and never fails; a <i>refused sign-in</i> (401, 403, or the server's "needs signing
- *       in") raises the alarm at once and fails the trigger only after {@value #GIVE_UP_AFTER}
- *       polls in a row; a trigger <i>stuck</i> (the same error at the same place) fails after
- *       {@value #GIVE_UP_AFTER} in a row. A <i>busy</i> server (no working memory, the flow backed
- *       up, the context full) raises the alarm and tries again next time, counting nothing. A service
- *       <i>not set up yet</i> (the poll throws {@link NotSetUp}) puts the node's own words in its
- *       status (no alarm), waits (at most {@link #MAX_NOT_SET_UP_WAIT}) and never fails.
+ *   <li><b>Trouble, told apart by who can end it</b> ({@link Trouble}): in an <i>outage</i> (the
+ *       service cannot be reached, or answers "not now") the trigger raises the alarm and keeps
+ *       trying, for ever; where <i>an operator must change something</i> (403, 404, a request the
+ *       service refuses) it does the same, more slowly, with an alarm that says so; only a
+ *       <i>refused sign-in</i> (401, or the server's "needs signing in") makes it give up: after
+ *       {@value #GIVE_UP_AFTER} polls in a row it stops polling, and the alarm stays. A <i>busy</i>
+ *       server (no working memory, the flow backed up, the context full) raises the alarm and tries
+ *       again next time, counting nothing. A service <i>not set up yet</i> (the poll throws {@link
+ *       NotSetUp}) puts the node's own words in its status (no alarm), waits (at most {@link
+ *       #MAX_NOT_SET_UP_WAIT}) and never gives up.
  *   <li><b>Alarms</b> clear on the next poll that works.
- *   <li><b>Waits</b> grow 2, 4, 8 … s with jitter, at most {@link #MAX_OUTAGE_WAIT} in an outage
- *       and {@link #MAX_STUCK_WAIT} when stuck, never shorter than what the service asked for.
+ *   <li><b>Waits</b> grow 2, 4, 8 … s with jitter, at most {@link #MAX_UNREACHABLE_WAIT} while the
+ *       service cannot be reached, {@link #MAX_OUTAGE_WAIT} while it answers "not now" (never
+ *       shorter than what it asked for, up to that maximum) and {@link #MAX_STUCK_WAIT} while an
+ *       operator must change something. A poll comes with the tick nearest to the end of its wait,
+ *       so a longer {@link #interval} wins.
  *   <li><b>The first poll is at once</b>, on a thread of the trigger's own, after a server start, a
  *       deploy and an enable alike; the engine's ticks then follow, one interval after the start.
  *       In long-poll mode the polls of the loop run on a thread of the trigger's own too (see
@@ -71,13 +75,26 @@ import tools.jackson.databind.node.ObjectNode;
  * @param <C> the node's config
  */
 public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>, Triggerable<C> {
-  /** Polls in a row before a refused sign-in or a stuck trigger is failed. */
+  /**
+   * Polls in a row with a refused sign-in before the trigger stops polling. It is the only trouble
+   * that ends in giving up, because there trying again can do harm: an account can be locked after
+   * wrong logins.
+   */
   public static final int GIVE_UP_AFTER = 5;
 
-  /** The longest wait between two polls in an outage. */
+  /**
+   * The longest wait between two polls while the service cannot be reached: short, because a try
+   * costs a service that is away nothing, and people expect the trigger back soon after it.
+   */
+  public static final Duration MAX_UNREACHABLE_WAIT = Duration.ofMinutes(1);
+
+  /**
+   * The longest wait between two polls while the service answers "not now", also when it asks for
+   * more in {@code Retry-After}.
+   */
   public static final Duration MAX_OUTAGE_WAIT = Duration.ofMinutes(15);
 
-  /** The longest wait between two polls while stuck. */
+  /** The longest wait between two polls while an operator must change something. */
   public static final Duration MAX_STUCK_WAIT = Duration.ofMinutes(5);
 
   /** The most pages one poll reads before it leaves the rest to the next. */
@@ -101,11 +118,30 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
 
   /** What kind of trouble a failed poll had. */
   public enum Trouble {
-    /** Unreachable, throttling or 5xx: alarm, keep trying with a growing wait, never fail. */
+    /**
+     * No whole answer came (no connection, a dropped one, a time limit passed, TLS failed): alarm,
+     * keep trying at most every {@link #MAX_UNREACHABLE_WAIT}, never give up.
+     */
+    UNREACHABLE,
+    /**
+     * The service answered "not now" (throttling, 5xx, a web page), or the error is not a known one:
+     * alarm, keep trying at most every {@link #MAX_OUTAGE_WAIT}, never give up.
+     */
     OUTAGE,
-    /** The sign-in was refused: alarm at once, fail after {@value #GIVE_UP_AFTER} in a row. */
+    /** The sign-in was refused: alarm at once, stop polling after {@value #GIVE_UP_AFTER} in a row. */
     SIGN_IN,
-    /** Anything else: fail after {@value #GIVE_UP_AFTER} in a row at one place with one error. */
+    /**
+     * The service refuses what the node asks for, or the node's settings cannot be used: alarm at
+     * once, keep trying at most every {@link #MAX_STUCK_WAIT}, never give up. The error's words say
+     * what to change.
+     */
+    OPERATOR_MUST_CHANGE,
+    /**
+     * The same as {@link #OPERATOR_MUST_CHANGE}.
+     *
+     * @deprecated use {@link #OPERATOR_MUST_CHANGE}
+     */
+    @Deprecated
     STUCK,
     /** The server is short of room (memory, a backed-up flow, full context): alarm, try again. */
     BUSY,
@@ -164,13 +200,21 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
 
   // Guarded by pollLock (and read by stop, which runs once the poll has ended or been interrupted).
   private Instant notBefore;
-  private String lastFailure;
-  private int sameInARow;
-  private int stuckInARow;
+  private int operatorTries;
   private int signInInARow;
+
+  /** Given up after refused sign-ins: no tick polls, until a poll by hand works. */
+  private boolean gaveUp;
+
   private int notSetUpTries;
   private Instant outageSince;
+
+  // Counted apart: a service coming back often answers 503 for a moment, and the first of those
+  // must not get the long wait that hours without an answer would have grown to.
+  private int unreachableTries;
   private int outageTries;
+
+  private String outageCause;
   private String outageText;
 
   /** A place reached whose saving was refused (context full): the next poll goes on from it. */
@@ -194,8 +238,8 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
    * Whether the service waits itself until something is new (long polling, such as Telegram's
    * getUpdates with a timeout): then, while all is well, the trigger polls again as soon as a poll
    * returns, not at the next tick; a poll that sent nothing and returned at once is followed by a
-   * wait of {@link #MIN_LONG_POLL_GAP}. In trouble (an outage, a refused sign-in, stuck, busy) it
-   * goes back to the ticks of {@link #interval} and the waits, alarms and failing described above,
+   * wait of {@link #MIN_LONG_POLL_GAP}. In trouble of any kind it
+   * goes back to the ticks of {@link #interval} and the waits, alarms and giving up described above,
    * unchanged, and to the loop at the next poll that works. A stop ends a poll the service holds
    * open at once; a trigger by hand ends it too and polls at once (see {@link #trigger} and {@link
    * Poll#answered}). The interval is then the step of those retries, not of the polls. False by
@@ -237,17 +281,21 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   }
 
   /**
-   * What kind of trouble a failure is. By default: a {@link CallFailed} outage kind is {@link
-   * Trouble#OUTAGE}, its {@code SIGN_IN_REFUSED} and {@link NeedsSigningIn} are {@link
-   * Trouble#SIGN_IN}, {@link Overloaded} and {@link ContextFull} are {@link Trouble#BUSY}, and
-   * everything else is {@link Trouble#STUCK}.
+   * What kind of trouble a failure is. By default a {@link CallFailed} is sorted by its kind and
+   * status, {@link NeedsSigningIn} is {@link Trouble#SIGN_IN}, {@link Overloaded} and {@link
+   * ContextFull} are {@link Trouble#BUSY}, and everything not known is {@link Trouble#OUTAGE}: a
+   * trigger that tries once too often does less harm than one that stops for a passing fault.
    */
   protected Trouble trouble(Throwable e) {
     if (e instanceof CallFailed f) {
-      if (f.kind().outage()) {
-        return Trouble.OUTAGE;
-      }
-      return f.kind() == CallFailed.Kind.SIGN_IN_REFUSED ? Trouble.SIGN_IN : Trouble.STUCK;
+      return switch (f.kind()) {
+        case UNREACHABLE, NO_ANSWER, CERTIFICATE -> Trouble.UNREACHABLE;
+        // a 403 is no wrong password: no account is locked for it, and a proxy's ends by itself
+        case SIGN_IN_REFUSED -> f.status() == 403 ? Trouble.OPERATOR_MUST_CHANGE : Trouble.SIGN_IN;
+        case REFUSED -> notNow(f.status()) ? Trouble.OUTAGE : Trouble.OPERATOR_MUST_CHANGE;
+        case TOO_LARGE, NOT_ON_SERVICE -> Trouble.OPERATOR_MUST_CHANGE;
+        case THROTTLED, UNAVAILABLE, NOT_JSON, STOPPED -> Trouble.OUTAGE;
+      };
     }
     if (e instanceof NotSetUp) {
       return Trouble.NOT_SET_UP;
@@ -258,7 +306,12 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     if (e instanceof Overloaded || e instanceof ContextFull) {
       return Trouble.BUSY;
     }
-    return Trouble.STUCK;
+    return Trouble.OUTAGE;
+  }
+
+  /** 408 Request Timeout, 409 Conflict, 423 Locked, 425 Too Early: the same request may pass later. */
+  private static boolean notNow(int status) {
+    return status == 408 || status == 409 || status == 423 || status == 425;
   }
 
   /** A place in words for the log and the failure, such as "update 1234"; cut short if long. */
@@ -270,9 +323,11 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     return "the saved place " + (t.length() > 80 ? t.substring(0, 80) + "…" : t);
   }
 
+  private static final double MOST_JITTER = 1.2;
+
   /** A number from 0.8 to 1.2 that spreads waits, so triggers refused together do not return so. */
   protected double jitter() {
-    return 0.8 + 0.4 * ThreadLocalRandom.current().nextDouble();
+    return 0.8 + (MOST_JITTER - 0.8) * ThreadLocalRandom.current().nextDouble();
   }
 
   // ---------------------------------------------------------------- one look
@@ -447,7 +502,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
    * One poll now, triggered by hand: the same poll, under the same lock, as a scheduled one, so the
    * place moves (or stays) as it would. It runs at once, also while waiting out an outage. A
    * failure is thrown for the caller; it does not count towards giving up. A success ends an
-   * outage.
+   * outage, and starts the polling again if the trigger had given up.
    *
    * <p>In long-poll mode a poll the service holds open is ended for it (as a stop ends it: the
    * call is cancelled, the place stays, nothing is sent for it), and one whose service has answered
@@ -652,7 +707,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     Instant began = host.now();
     long t0 = System.nanoTime();
     try {
-      if (notBefore != null && began.isBefore(notBefore)) {
+      if (gaveUp || (notBefore != null && began.isBefore(notBefore))) {
         return false;
       }
       polling = Thread.currentThread();
@@ -844,12 +899,11 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
                       : minutes + " minute" + (minutes == 1 ? "" : "s")));
     }
     outageSince = null;
+    unreachableTries = 0;
     outageTries = 0;
-    outageText = null;
-    stuckInARow = 0;
-    sameInARow = 0;
-    lastFailure = null;
+    operatorTries = 0;
     signInInARow = 0;
+    gaveUp = false;
     if (notSetUpTries > 0) {
       host.statusText(null); // it works now
     }
@@ -864,18 +918,21 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       notSetUpTries = 0;
       host.statusText(null); // it is something else now: the status must not say "not set up"
     }
-    if (kind != Trouble.OUTAGE && kind != Trouble.BUSY && outageSince != null) {
+    boolean outage = kind == Trouble.OUTAGE || kind == Trouble.UNREACHABLE;
+    if (!outage && kind != Trouble.BUSY && outageSince != null) {
       outageSince = null; // it answered, if with an error
+      unreachableTries = 0;
       outageTries = 0;
-      outageText = null;
     }
     if (kind != Trouble.SIGN_IN) {
       signInInARow = 0;
     }
     switch (kind) {
-      case OUTAGE -> outage(host, every, began, e);
+      case UNREACHABLE ->
+          outage(host, every, began, e, kind, backoff(++unreachableTries, MAX_UNREACHABLE_WAIT));
+      case OUTAGE -> outage(host, every, began, e, kind, backoff(++outageTries, MAX_OUTAGE_WAIT));
       case SIGN_IN -> signIn(host, e);
-      case STUCK -> stuck(host, every, began, e);
+      case OPERATOR_MUST_CHANGE, STUCK -> operatorMustChange(host, every, began, e);
       case BUSY -> busy(host, e);
       case NOT_SET_UP -> notSetUp(host, every, began, e);
     }
@@ -888,34 +945,38 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     waitAfter(began, backoff(notSetUpTries, MAX_NOT_SET_UP_WAIT), every);
   }
 
-  private void outage(TriggerHost<C> host, Duration every, Instant began, Throwable e) {
-    outageTries++;
+  private void outage(
+      TriggerHost<C> host, Duration every, Instant began, Throwable e, Trouble kind, Duration wait) {
     String service = serviceName(host.config());
-    if (outageSince == null) {
+    boolean first = outageSince == null;
+    if (first) {
       outageSince = began;
+    }
+    String cause = kind + " " + errorKey(e);
+    if (first || !cause.equals(outageCause)) {
+      outageCause = cause;
       outageText =
-          "Has not reached "
-              + service
+          (kind == Trouble.UNREACHABLE
+                  ? "Has not reached " + service
+                  : "No usable answer from " + service)
               + " since "
-              + HOUR_MINUTE.format(began)
+              + HOUR_MINUTE.format(outageSince)
               + " ("
               + Why.inBrackets(e)
               + "); still trying";
-      host.alarm(outageText);
       host.log().error(outageText, null);
-    } else {
-      host.alarm(outageText); // the same text again writes no event
     }
-    Duration wait = backoff(outageTries, MAX_OUTAGE_WAIT);
+    host.alarm(outageText); // the same text again writes no event
     if (e instanceof CallFailed f && f.retryAfter() != null && f.retryAfter().compareTo(wait) > 0) {
       wait = f.retryAfter().compareTo(MAX_OUTAGE_WAIT) > 0 ? MAX_OUTAGE_WAIT : f.retryAfter();
     }
     host.log()
         .warn(
-            "Could not reach "
-                + service
+            (kind == Trouble.UNREACHABLE
+                    ? "Could not reach " + service
+                    : "No usable answer from " + service)
                 + " (try "
-                + outageTries
+                + (unreachableTries + outageTries)
                 + ", next in about "
                 + KitHttp.words(wait.compareTo(every) > 0 ? wait : every)
                 + "): "
@@ -925,65 +986,62 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
 
   private void signIn(TriggerHost<C> host, Throwable e) {
     signInInARow++;
-    String service = serviceName(host.config());
-    String alarm =
-        service
-            + " refused the sign-in ("
-            + Why.inBrackets(e)
-            + "): the service may need signing in again, or the account has no rights";
-    host.alarm(alarm);
+    String refused = serviceName(host.config()) + " refused the sign-in";
+    String why = " (" + Why.inBrackets(e) + ")";
     notBefore = null; // a sign-in can come through any time: poll at the normal interval
     if (signInInARow < GIVE_UP_AFTER) {
+      String alarm = refused + why + ": the service may need signing in again";
+      host.alarm(alarm);
       host.log()
           .warn(
-              alarm + " (" + signInInARow + " of " + GIVE_UP_AFTER + " before the trigger fails)");
+              alarm
+                  + " ("
+                  + signInInARow
+                  + " of "
+                  + GIVE_UP_AFTER
+                  + " before the trigger stops polling)");
       return;
     }
-    fail(
-        host,
-        service
-            + " refused the sign-in "
+    // Not host.fail: Modcron starts a failed trigger again by itself, several times, which would
+    // sign in again each time and end the alarm.
+    gaveUp = true;
+    // The cause last: Modcron cuts a long alarm at its end, and what to do must stay readable.
+    String text =
+        "Polling has stopped: "
+            + refused
+            + " "
             + signInInARow
-            + " polls in a row ("
-            + Why.inBrackets(e)
-            + "). Polling has stopped; sign the service in again, then reset or deploy the node.");
+            + " polls in a row. Sign the service in again, then reset the node. More tries could lock"
+            + " the account."
+            + why;
+    host.alarm(text);
+    host.log().error(text, null);
   }
 
-  private void stuck(TriggerHost<C> host, Duration every, Instant began, Throwable e) {
-    stuckInARow++;
-    JsonNode u = unsaved;
-    String at = describe(u != null ? u : host.context(Context.Level.NODE).get(PLACE_KEY));
-    String failure = at + "\n" + errorKey(e);
-    sameInARow = failure.equals(lastFailure) ? sameInARow + 1 : 1;
-    lastFailure = failure;
+  private void operatorMustChange(TriggerHost<C> host, Duration every, Instant began, Throwable e) {
+    operatorTries++;
     String service = serviceName(host.config());
+    host.alarm(
+        "Polling "
+            + service
+            + " needs a change by an operator ("
+            + Why.inBrackets(e)
+            + "). Still trying; it goes on by itself once that is put right.");
+    Duration wait = backoff(operatorTries, MAX_STUCK_WAIT);
+    JsonNode u = unsaved;
     host.log()
         .warn(
             "Polling "
                 + service
                 + " failed at "
-                + at
-                + " ("
-                + sameInARow
-                + " of "
-                + GIVE_UP_AFTER
-                + " in a row with this error): "
+                + describe(u != null ? u : host.context(Context.Level.NODE).get(PLACE_KEY))
+                + " (try "
+                + operatorTries
+                + ", next in about "
+                + KitHttp.words(wait.compareTo(every) > 0 ? wait : every)
+                + "): "
                 + Why.of(e));
-    if (sameInARow >= GIVE_UP_AFTER) {
-      fail(
-          host,
-          "Polling "
-              + service
-              + " failed "
-              + sameInARow
-              + " times in a row at "
-              + at
-              + " with the same error: "
-              + Why.of(e)
-              + ". Polling has stopped; reset or deploy the node to start it again.");
-      return;
-    }
-    waitAfter(began, backoff(stuckInARow, MAX_STUCK_WAIT), every);
+    waitAfter(began, wait, every);
   }
 
   private void busy(TriggerHost<C> host, Throwable e) {
@@ -1003,12 +1061,6 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     } catch (TriggerDisabled stale) {
       // The listener was replaced meanwhile; the new one polls on.
     }
-  }
-
-  private void fail(TriggerHost<C> host, String text) {
-    host.log().error(text, null);
-    stop(host);
-    host.fail(new NodeError(text));
   }
 
   private static String contextFullText(ContextFull e) {
@@ -1032,12 +1084,12 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   }
 
   /**
-   * 2, 4, 8 … s after the n-th failure in a row, at most {@code max}, spread by {@link #jitter}.
+   * 2, 4, 8 … s after the n-th failure of a kind, spread by {@link #jitter}, at most {@code max}:
+   * the growth ends at {@code max} / {@value #MOST_JITTER}, so the longest waits are spread too.
    */
   Duration backoff(int n, Duration max) {
-    long s = 1L << Math.min(Math.max(n, 1), 20);
-    Duration d = s >= max.toSeconds() ? max : Duration.ofSeconds(s);
-    return Duration.ofMillis((long) (d.toMillis() * jitter()));
+    long grown = 1000L << Math.min(Math.max(n, 1), 20);
+    return Duration.ofMillis((long) (Math.min(grown, max.toMillis() / MOST_JITTER) * jitter()));
   }
 
   /**

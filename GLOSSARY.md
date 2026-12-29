@@ -19,6 +19,9 @@ same scheme, host and port, a path under its path, no `..` or encoded slash, no 
 
 **Call** — One request to a service with all its tries. _Avoid_: request (for the whole), hit.
 
+**Cannot be reached** — The outage in which no whole answer came: no connection, a dropped one, a time limit passed,
+TLS failed. Tried again at most every minute.
+
 **Flow busy** — The engine refused a trigger's emit because the flow is backed up (`Overloaded`). An inbound trigger
 tells its caller with 503 and `Retry-After` (or WebSocket 1013), code `flow-busy`, naming no node.
 
@@ -32,15 +35,24 @@ A large body goes with it as an attachment made from the answer's working memory
 the service. It is sent again only when it provably never arrived, or the service said it did nothing (429). Its error
 says it may or may not have been carried out. _Avoid_: idempotent retry (in prose).
 
-**Outage** — The service cannot be reached, is throttling, or answers 5xx. A trigger raises its alarm and keeps trying
-with a growing wait (at most 15 min); it never fails for an outage. _Avoid_: downtime, error (for this kind).
+**Not now** — The outage in which something answered, but not with what was asked for: throttling, a 5xx, 408, 409, 423
+or 425, a web page, or an error the kit does not know. The wait grows to at most 15 minutes and is never shorter than
+the service asks for, up to that maximum. _Not the core's Not now (a message handed back to its inbox)._
+
+**Operator must change something** — The service refused what the node asks for (403, 404, 410, 400), or the node's
+settings cannot be used. The alarm goes up at once and says what to change; the trigger tries again at most every 5
+minutes and never gives up.
+
+**Outage** — The service cannot be reached, or it answers "not now". A trigger raises its alarm and keeps trying until
+a poll works; it never gives up. _Avoid_: downtime, error (for this kind).
 
 **Page** — What one look at a service found: the items, in order, and the place after them.
 
 **Poll** — One look at a service for what is new, from the saved place; it may read several pages.
 
-**Refused sign-in** — The service answered 401 or 403, or the server says the service needs signing in. The alarm goes
-up at once; the trigger fails after 5 polls in a row, since it needs a person. _Avoid_: auth error, unauthorised.
+**Refused sign-in** — The service answered 401 or refused the login, or the server says the service needs signing in.
+The alarm goes up at once. After 5 polls in a row the trigger stops polling, and its alarm stays: trying again can do
+harm, as an account can be locked after wrong logins. _Avoid_: auth error, unauthorised.
 
 **Safe to repeat** — Sending it twice has the effect of sending it once: GET, HEAD, PUT, DELETE and OPTIONS.
 
@@ -54,8 +66,6 @@ a plugin makes with `KitHttp.of` uses. Each holds it until closed; the last to c
 **Simulated** — A node run on one message to show what it would do, with nothing delivered onward (Modcron's
 simulate, the UI's preview; `host.simulating()`). A simulated node's client tries each call once, never waits, and says
 in words what a real run would do; it never does more than a real run. _Avoid_: test run, dry run.
-
-**Stuck** — A poll fails with the same error at the same saved place. The trigger fails after 5 in a row.
 
 **Throttled** — The service answered 429: slow down. It did nothing, so any call is tried again after the time it asks
 for (Retry-After), at most 60 s a wait and 5 tries.

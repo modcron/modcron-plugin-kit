@@ -17,20 +17,21 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * The outage, sign-in, stuck and upgrade matrix, to run against any {@link PollingTrigger} in a
+ * The outage, sign-in, operator and upgrade matrix, to run against any {@link PollingTrigger} in a
  * real engine ({@code NodeHarness}) and a {@link FakeService}. For each case it breaks the
  * trigger's poll call (or its token, or disables it) while a new item waits, moves the clock seven
  * intervals on, mends it, moves the clock past any wait, and checks what the trigger showed and
  * that the item was sent exactly once:
  *
  * <ul>
- *   <li><b>Outage</b> (429, 500, 503, a dropped connection, the token's provider unreachable):
- *       enabled throughout, no crash, the alarm raised; afterwards the alarm is over and the item
- *       sent.
- *   <li><b>Refused sign-in</b> (401, 403, needs signing in): the alarm at once, one crash after
- *       five polls in a row; afterwards enabled, the alarm over, the item sent.
- *   <li><b>Stuck</b> (400, an answer over the cap, an answer that is not JSON): no alarm, one crash
- *       after five; afterwards the item sent.
+ *   <li><b>Outage</b> (429, 500, 503, a dropped connection, an answer that is not JSON, the token's
+ *       provider unreachable): enabled throughout, no crash, the alarm raised; afterwards
+ *       the alarm is over and the item sent.
+ *   <li><b>An operator must change something</b> (400, 403, an answer over the cap): the same, with
+ *       an alarm that says so from the first poll on.
+ *   <li><b>Refused sign-in</b> (401, needs signing in): the alarm from the first poll on; after five
+ *       polls in a row the service is not asked again, with no crash and the alarm standing; after
+ *       the node is started again, the alarm over, the item sent.
  *   <li><b>Disabled</b> while the item arrives: nothing sent; after the enable, the item.
  *   <li><b>First run in an outage</b>: alarm, no crash; afterwards it starts.
  *   <li><b>Upgrade</b>: a restart between two items (a server upgrade, a deploy) sends each once.
@@ -71,6 +72,13 @@ public final class PollerMatrix {
   public enum Expect {
     OUTAGE,
     SIGN_IN,
+    OPERATOR_MUST_CHANGE,
+    /**
+     * The same as {@link #OPERATOR_MUST_CHANGE}.
+     *
+     * @deprecated use {@link #OPERATOR_MUST_CHANGE}
+     */
+    @Deprecated
     STUCK,
     DISABLED,
     FIRST_RUN_OUTAGE,
@@ -223,9 +231,13 @@ public final class PollerMatrix {
   /** The standard cases for this matrix's settings. */
   public List<Case> cases() {
     List<Case> cases = new ArrayList<>();
-    cases.add(broken("poll call -> 400", Expect.STUCK, s -> Answer.status(400, "bad request")));
+    cases.add(broken("poll call -> 400", Expect.OPERATOR_MUST_CHANGE, s -> Answer.status(400, "bad request")));
     cases.add(broken("poll call -> 401", Expect.SIGN_IN, s -> Answer.status(401, "who?")));
-    cases.add(broken("poll call -> 403", Expect.SIGN_IN, s -> Answer.status(403, "no rights")));
+    cases.add(
+        broken(
+            "poll call -> 403",
+            Expect.OPERATOR_MUST_CHANGE,
+            s -> Answer.status(403, "no rights")));
     cases.add(broken("poll call -> 429", Expect.OUTAGE, s -> Answer.status(429, "slow down")));
     cases.add(broken("poll call -> 500", Expect.OUTAGE, s -> Answer.status(500, "oops")));
     cases.add(broken("poll call -> 503", Expect.OUTAGE, s -> Answer.status(503, "down")));
@@ -234,7 +246,7 @@ public final class PollerMatrix {
       cases.add(
           broken(
               "poll call -> 200 over the answer cap",
-              Expect.STUCK,
+              Expect.OPERATOR_MUST_CHANGE,
               s -> Answer.generated("{\"x\":\"", answerCap + 1, "\"}")));
     } else {
       // no cap: an answer is read as far as the server has room; a large JSON answer cut short
@@ -242,13 +254,13 @@ public final class PollerMatrix {
       cases.add(
           broken(
               "poll call -> 200 JSON cut short",
-              Expect.STUCK,
+              Expect.OUTAGE,
               s -> Answer.generated("{\"x\":\"", 1 << 20, "")));
     }
     cases.add(
         broken(
             "poll call -> 200 not JSON",
-            Expect.STUCK,
+            Expect.OUTAGE,
             s -> Answer.status(200, "<html>").header("Content-Type", "text/html")));
     if (account != null) {
       cases.add(
@@ -426,13 +438,27 @@ public final class PollerMatrix {
           c.breakage().breakIt(fake, h, this);
         }
         boolean alarmDuring = false;
+        boolean alarmFromTheFirst = false;
         for (int i = 0; i < 7; i++) {
           tick(h);
           alarmDuring |= h.alarm() != null;
+          if (i == 0) alarmFromTheFirst = alarmDuring;
+        }
+        String standing = h.alarm() == null ? "" : h.alarm().text();
+        boolean askedAgain = false;
+        if (c.expect() == Expect.SIGN_IN) {
+          int asked = asked(fake);
+          tick(h);
+          tick(h);
+          askedAgain = asked(fake) > asked;
         }
         NodeReport during = h.report();
         int sentDuring = sent(h).size();
         c.breakage().mend(fake, h, this);
+        if (c.expect() == Expect.SIGN_IN) {
+          h.restart(); // it gave up: a person starts it again
+          Ticks.awaitQuiet();
+        }
         for (int i = 0; i < 3; i++) {
           h.advance(PollingTrigger.MAX_OUTAGE_WAIT); // past any wait, and a crash's restart
           Ticks.awaitQuiet();
@@ -442,6 +468,20 @@ public final class PollerMatrix {
         boolean alarmAfter = h.alarm() != null;
         String problem =
             check(c.expect(), during, alarmDuring, sentDuring, after, alarmAfter, sent, id);
+        if (askedAgain) {
+          problem = and(problem, "asked again after giving up");
+        }
+        if (fromTheFirst(c.expect()) && !alarmFromTheFirst) {
+          problem = and(problem, "no alarm at the first poll");
+        }
+        if (fromTheFirst(c.expect()) && standing.isEmpty()) {
+          problem = and(problem, "the alarm did not stand");
+        }
+        if (fromTheFirst(c.expect())
+            && c.expect() != Expect.SIGN_IN
+            && !standing.contains("needs a change by an operator")) {
+          problem = and(problem, "the alarm does not say an operator must change something");
+        }
         return new Row(
             c,
             during.status(),
@@ -454,6 +494,18 @@ public final class PollerMatrix {
             problem);
       }
     }
+  }
+
+  private int asked(FakeService fake) {
+    return fake.seen(pollMethod, pollPath).size();
+  }
+
+  private static boolean fromTheFirst(Expect e) {
+    return e == Expect.SIGN_IN || e == Expect.OPERATOR_MUST_CHANGE || e == Expect.STUCK;
+  }
+
+  private static String and(String problem, String more) {
+    return problem == null ? more : problem + "; " + more;
   }
 
   /** A long-poll row, in real time: the harness's clock stands still. */
@@ -508,17 +560,10 @@ public final class PollerMatrix {
       String id) {
     List<String> problems = new ArrayList<>();
     switch (expect) {
-      case OUTAGE, FIRST_RUN_OUTAGE -> {
+      case OUTAGE, FIRST_RUN_OUTAGE, SIGN_IN, OPERATOR_MUST_CHANGE, STUCK -> {
         if (during.status() != NodeStatus.ENABLED) problems.add("not enabled during");
         if (during.crashes() != 0) problems.add("crashed during");
         if (!alarmDuring) problems.add("no alarm during");
-      }
-      case SIGN_IN -> {
-        if (!alarmDuring) problems.add("no alarm during");
-        if (during.crashes() != 1) problems.add("expected one crash after five polls");
-      }
-      case STUCK -> {
-        if (during.crashes() != 1) problems.add("expected one crash after five polls");
       }
       case DISABLED -> {
         if (during.status() != NodeStatus.DISABLED) problems.add("not disabled during");

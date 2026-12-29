@@ -16,6 +16,8 @@ import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.node.IntNode;
 
 class PollingTriggerTest {
@@ -146,7 +148,7 @@ class PollingTriggerTest {
         tick(h);
       }
       assertThat(h.alarm()).isNotNull();
-      assertThat(h.alarm().text()).startsWith("Has not reached Feed since 08:01 UTC");
+      assertThat(h.alarm().text()).startsWith("No usable answer from Feed since 08:01 UTC");
       assertThat(h.report().status()).isEqualTo(NodeStatus.ENABLED);
       assertThat(h.report().crashes()).isZero();
       assertThat(sent(h)).isEmpty();
@@ -160,19 +162,107 @@ class PollingTriggerTest {
     }
   }
 
+  /** Every call is one sign-in here: how many the service saw is what could lock an account. */
   @Test
-  void aRefusedSignInRaisesTheAlarmAtOnceAndFailsAfterFiveInARow() {
+  void aRefusedSignInRaisesTheAlarmAtOnceAndIsNotTriedAgainAfterFiveInARow() {
     try (NodeHarness h = start(harness())) {
-      feed.trouble = a -> Reply.of(403, "{\"error\":\"no rights\"}");
+      feed.items.add("a");
+      feed.trouble = a -> Reply.of(401, "{\"error\":\"who?\"}");
+      int before = standIn.asked().size();
       tick(h);
-      assertThat(h.alarm().text()).startsWith("Feed refused the sign-in");
+      assertThat(h.alarm().text())
+          .startsWith("Feed refused the sign-in (")
+          .doesNotContain("Polling has stopped");
+      int perPoll = standIn.asked().size() - before;
+      for (int i = 0; i < 40; i++) {
+        tick(h); // far past every restart the engine would make after a crash
+      }
+      assertThat(standIn.asked()).hasSize(before + 5 * perPoll);
+      assertThat(h.report().status()).isEqualTo(NodeStatus.ENABLED);
       assertThat(h.report().crashes()).isZero();
-      for (int i = 0; i < 4; i++) {
+      assertThat(h.alarm().text())
+          .startsWith("Polling has stopped: Feed refused the sign-in 5 polls in a row.")
+          .contains("then reset the node.");
+      feed.trouble = null;
+      tick(h);
+      assertThat(sent(h)).as("given up: a person starts it again").isEmpty();
+      long rounds = PollingTrigger.roundsEnded();
+      h.restart();
+      await(() -> PollingTrigger.roundsEnded() > rounds && PollingTrigger.noRoundUnderWay());
+      assertThat(sent(h)).containsExactly("a");
+      assertThat(h.alarm()).isNull();
+    }
+  }
+
+  @Test
+  void aPollByHandThatWorksStartsATriggerThatGaveUpAgain() throws Exception {
+    try (NodeHarness h = start(harness())) {
+      feed.trouble = a -> Reply.of(401, "who?");
+      for (int i = 0; i < 6; i++) {
         tick(h);
       }
-      await(() -> h.report().crashes() == 1);
-      assertThat(h.log()).anyMatch(l -> l.contains("refused the sign-in 5 polls in a row"));
+      assertThat(h.alarm().text()).contains("Polling has stopped");
+      feed.trouble = null;
+      h.trigger();
+      assertThat(h.alarm()).isNull();
+      feed.items.add("a");
+      tick(h);
+      assertThat(sent(h)).containsExactly("a");
     }
+  }
+
+  /** What each answer of a service is taken for. */
+  @ParameterizedTest(name = "{0} is {1}")
+  @CsvSource({
+    "400, OPERATOR_MUST_CHANGE",
+    "401, SIGN_IN",
+    "403, OPERATOR_MUST_CHANGE",
+    "404, OPERATOR_MUST_CHANGE",
+    "408, OUTAGE",
+    "409, OUTAGE",
+    "410, OPERATOR_MUST_CHANGE",
+    "422, OPERATOR_MUST_CHANGE",
+    "423, OUTAGE",
+    "425, OUTAGE",
+    "429, OUTAGE",
+    "500, OUTAGE",
+    "503, OUTAGE",
+    "web page, OUTAGE",
+    "cut short, OUTAGE",
+    "redirect, OUTAGE",
+    "dropped, UNREACHABLE",
+  })
+  void anAnswerIsSortedByWhoCanEndTheTrouble(String answer, PollingTrigger.Trouble expected) {
+    Feed.In.sorted = null;
+    try (NodeHarness h = start(harness())) {
+      feed.trouble =
+          a ->
+              switch (answer) {
+                case "web page" -> Reply.of(200, "<html>", "Content-Type", "text/html");
+                case "cut short" -> Reply.of(200, "{\"items\":[", "Content-Type", "application/json");
+                case "redirect" -> Reply.of(302, "<html>", "Content-Type", "text/html");
+                case "dropped" -> Reply.dropped();
+                default -> Reply.of(Integer.parseInt(answer), "no");
+              };
+      tick(h);
+      assertThat(Feed.In.sorted).isEqualTo(expected);
+    }
+  }
+
+  @Test
+  void anUnknownErrorIsAnOutageAndABadCertificateMeansTheServiceCannotBeReached() {
+    Feed.In t = new Feed.In();
+    assertThat(t.trouble(new IllegalStateException("odd"))).isEqualTo(PollingTrigger.Trouble.OUTAGE);
+    assertThat(t.trouble(failed(CallFailed.Kind.CERTIFICATE)))
+        .isEqualTo(PollingTrigger.Trouble.UNREACHABLE);
+    assertThat(t.trouble(failed(CallFailed.Kind.TOO_LARGE)))
+        .isEqualTo(PollingTrigger.Trouble.OPERATOR_MUST_CHANGE);
+    assertThat(t.trouble(failed(CallFailed.Kind.NOT_ON_SERVICE)))
+        .isEqualTo(PollingTrigger.Trouble.OPERATOR_MUST_CHANGE);
+  }
+
+  private static CallFailed failed(CallFailed.Kind kind) {
+    return new CallFailed(kind, "words", 0, null, false, "", null);
   }
 
   @Test
@@ -209,7 +299,7 @@ class PollingTriggerTest {
       for (int i = 0; i < 4 && h.alarm() == null; i++) {
         tick(h);
       }
-      assertThat(h.alarm().text()).startsWith("Has not reached Feed since");
+      assertThat(h.alarm().text()).startsWith("No usable answer from Feed since");
       assertThat(h.report().statusText()).isNull();
     }
   }
@@ -224,17 +314,42 @@ class PollingTriggerTest {
   }
 
   @Test
-  void theSameErrorAtTheSamePlaceFailsTheTriggerAfterFive() {
+  void whatAnOperatorMustChangeRaisesTheAlarmAtOnceIsTriedForEverAndHealsByItself() {
     try (NodeHarness h = start(harness())) {
-      feed.trouble = a -> Reply.of(400, "bad cursor");
-      for (int i = 0; i < 12 && h.report().crashes() == 0; i++) {
+      feed.items.add("a");
+      feed.trouble = a -> Reply.of(404, "no such feed");
+      tick(h);
+      assertThat(h.alarm().text())
+          .startsWith("Polling Feed needs a change by an operator (")
+          .contains("no such feed");
+      for (int i = 0; i < 30; i++) {
         tick(h);
-        // At each poll: the engine's alarm at the crash would hide one the plugin raised before.
-        assertThat(CrashAlarm.raisedByPlugin(h)).isNull();
+        assertThat(h.alarm()).isNotNull();
       }
-      assertThat(h.report().crashes()).isEqualTo(1);
-      assertThat(h.log()).anyMatch(l -> l.contains("5 times in a row at the saved place 0"));
-      assertThat(CrashAlarm.raisedByPlugin(h)).isNull();
+      assertThat(h.report().status()).isEqualTo(NodeStatus.ENABLED);
+      assertThat(h.report().crashes()).isZero();
+      feed.trouble = null;
+      for (int i = 0; i <= PollingTrigger.MAX_STUCK_WAIT.dividedBy(EVERY); i++) {
+        tick(h);
+      }
+      assertThat(sent(h)).containsExactly("a");
+      assertThat(h.alarm()).isNull();
+    }
+  }
+
+  @Test
+  void theAlarmNamesTheCauseItHasNow() {
+    try (NodeHarness h = start(harness())) {
+      feed.trouble = a -> Reply.dropped();
+      tick(h);
+      assertThat(h.alarm().text()).startsWith("Has not reached Feed since 08:01 UTC (");
+      feed.trouble = a -> Reply.of(503, "warming up");
+      for (int i = 0; i < 3; i++) {
+        tick(h);
+      }
+      assertThat(h.alarm().text())
+          .startsWith("No usable answer from Feed since 08:01 UTC (")
+          .contains("warming up");
     }
   }
 

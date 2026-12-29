@@ -55,9 +55,9 @@ class PollerMatrixTest {
     assertThat(rows).hasSize(17);
   }
 
-  /** A trigger that takes every failure for an outage: it never fails, also when stuck. */
+  /** A trigger that takes every failure for an outage: it signs in for ever. */
   @NodeType(id = "example-in-patient", name = "Example In", category = "triggers")
-  public static class NeverStuck extends Example.In {
+  public static class AllOutage extends Example.In {
     @Override
     public Sleeper waits() {
       return d -> {};
@@ -71,9 +71,9 @@ class PollerMatrixTest {
 
   @Test
   void aTriggerThatTellsTheTroublesApartWronglyFailsItsRows() {
-    assertThatThrownBy(() -> matrix(NeverStuck.class).run())
+    assertThatThrownBy(() -> matrix(AllOutage.class).run())
         .isInstanceOf(AssertionError.class)
-        .hasMessageContaining("poll call -> 400")
-        .hasMessageContaining("expected one crash after five polls");
+        .hasMessageContaining("asked again after giving up")
+        .hasMessageContaining("the alarm does not say an operator must change something");
   }
 }
