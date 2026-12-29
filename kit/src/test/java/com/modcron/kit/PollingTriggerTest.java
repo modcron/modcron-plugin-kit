@@ -229,10 +229,12 @@ class PollingTriggerTest {
       feed.trouble = a -> Reply.of(400, "bad cursor");
       for (int i = 0; i < 12 && h.report().crashes() == 0; i++) {
         tick(h);
+        // At each poll: the engine's alarm at the crash would hide one the plugin raised before.
+        assertThat(CrashAlarm.raisedByPlugin(h)).isNull();
       }
       assertThat(h.report().crashes()).isEqualTo(1);
       assertThat(h.log()).anyMatch(l -> l.contains("5 times in a row at the saved place 0"));
-      assertThat(h.alarm()).isNull();
+      assertThat(CrashAlarm.raisedByPlugin(h)).isNull();
     }
   }
 
