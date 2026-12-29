@@ -136,6 +136,21 @@ class WaitsTest {
     assertThat(Duration.between(p.getFirst(), p.getLast())).isEqualTo(Duration.ofMinutes(24));
   }
 
+  /** A tick a little before the end of a wait polls; waiting for the next would nearly double it. */
+  @Test
+  void aWaitEndsAtTheTickNearestToIt() {
+    feed.trouble = a -> Reply.of(503, "down");
+    start(60);
+    for (int i = 0; i < 8; i++) {
+      PollingTriggerTest.tick(h);
+    }
+    List<Instant> p = polls(asked);
+    // the waits: 2, 4, 8, 16 and 32 s, then 64 s (the tick at 60) and 128 s (the tick at 120)
+    assertThat(p).hasSize(8);
+    assertThat(Duration.between(p.get(5), p.get(6))).isEqualTo(Duration.ofSeconds(60));
+    assertThat(Duration.between(p.get(6), p.get(7))).isEqualTo(Duration.ofSeconds(120));
+  }
+
   @Test
   void waitsForAnOperatorGrowToMaxStuckWait() {
     feed.trouble = a -> Reply.of(404, "gone");
