@@ -337,6 +337,17 @@ class PollingTriggerTest {
     }
   }
 
+  /** Words of a plugin's own often start with the server's address, whose colon ends nothing. */
+  @Test
+  void aCauseIsTheSameWhateverItsNumbersAndAnotherWhenItsWordsDiffer() {
+    String server = "The server files.example.com:993 (try ";
+    String refused = PollingTrigger.errorKey(new IllegalStateException(server + "1a): refused"));
+    assertThat(PollingTrigger.errorKey(new IllegalStateException(server + "2b): refused")))
+        .isEqualTo(refused);
+    assertThat(PollingTrigger.errorKey(new IllegalStateException(server + "1a): no answer in time")))
+        .isNotEqualTo(refused);
+  }
+
   @Test
   void theAlarmNamesTheCauseItHasNow() {
     try (NodeHarness h = start(harness())) {

@@ -1071,16 +1071,15 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   }
 
   /**
-   * What makes two failures "the same error": a call's kind and status, not its words, which may
-   * hold a request id; for others their class and the words before the first colon.
+   * What makes two failures the same cause for the alarm: a call's kind and status, not its words,
+   * which may hold a request id; for others their class and their words, less each word with a digit
+   * in it (a port, an id, a time), so a number that changes with each try makes no new alarm.
    */
   static String errorKey(Throwable e) {
     if (e instanceof CallFailed f) {
       return "call " + f.kind() + " " + f.status();
     }
-    String m = Why.of(e) == null ? "" : Why.of(e);
-    int colon = m.indexOf(':');
-    return e.getClass().getName() + ": " + (colon < 0 ? m : m.substring(0, colon));
+    return e.getClass().getName() + ": " + Why.of(e).replaceAll("\\S*\\d\\S*", "#");
   }
 
   /**
