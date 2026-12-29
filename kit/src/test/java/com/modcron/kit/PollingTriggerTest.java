@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.node.IntNode;
 
 class PollingTriggerTest {
@@ -164,7 +165,7 @@ class PollingTriggerTest {
 
   /** Every call is one sign-in here: how many the service saw is what could lock an account. */
   @Test
-  void aRefusedSignInRaisesTheAlarmAtOnceAndIsNotTriedAgainAfterFiveInARow() {
+  void aRefusedSignInRaisesTheAlarmAtOnceAndIsNotTriedAgainAfterFive() {
     try (NodeHarness h = start(harness())) {
       feed.items.add("a");
       feed.trouble = a -> Reply.of(401, "{\"error\":\"who?\"}");
@@ -181,7 +182,7 @@ class PollingTriggerTest {
       assertThat(h.report().status()).isEqualTo(NodeStatus.ENABLED);
       assertThat(h.report().crashes()).isZero();
       assertThat(h.alarm().text())
-          .startsWith("Polling has stopped: Feed refused the sign-in 5 polls in a row.")
+          .startsWith("Polling has stopped: Feed refused the sign-in 5 times.")
           .contains("then reset the node.");
       feed.trouble = null;
       tick(h);
@@ -194,14 +195,35 @@ class PollingTriggerTest {
     }
   }
 
-  @Test
-  void onlyRefusedSignInsInARowCountTowardsGivingUp() {
+  /** On a server that also drops connections, a wrong password would else be tried for ever. */
+  @ParameterizedTest
+  @ValueSource(strings = {"503", "dropped"})
+  void anOutageBetweenRefusedSignInsDoesNotStartTheCountAgain(String outage) {
+    try (NodeHarness h = start(harness())) {
+      feed.trouble = a -> Reply.of(401, "who?");
+      tick(h);
+      feed.trouble = a -> outage.equals("dropped") ? Reply.dropped() : Reply.of(503, "down");
+      tick(h);
+      feed.trouble = a -> Reply.of(401, "who?");
+      for (int i = 0; i < 3; i++) {
+        tick(h);
+      }
+      assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
+      tick(h);
+      assertThat(h.alarm().text()).startsWith("Polling has stopped: Feed refused the sign-in 5 times.");
+    }
+  }
+
+  /** Both show that the sign-in was taken. */
+  @ParameterizedTest
+  @ValueSource(ints = {200, 404})
+  void aPollThatWorksOrARefusalOfWhatIsAskedStartsTheCountAgain(int between) {
     try (NodeHarness h = start(harness())) {
       feed.trouble = a -> Reply.of(401, "who?");
       for (int i = 0; i < 4; i++) {
         tick(h);
       }
-      feed.trouble = a -> Reply.of(503, "down");
+      feed.trouble = between == 200 ? null : a -> Reply.of(between, "no");
       tick(h);
       feed.trouble = a -> Reply.of(401, "who?");
       for (int i = 0; i < 4; i++) {

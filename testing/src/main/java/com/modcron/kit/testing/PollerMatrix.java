@@ -30,7 +30,7 @@ import java.util.function.Function;
  *   <li><b>An operator must change something</b> (400, 403, an answer over the cap): the same, with
  *       an alarm that says so from the first poll on.
  *   <li><b>Refused sign-in</b> (401, needs signing in): the alarm from the first poll on; after five
- *       polls in a row the service is not asked again, with no crash and the alarm standing; after
+ *       polls the service is not asked again, with no crash and the alarm standing; after
  *       the node is started again, the alarm over, the item sent.
  *   <li><b>Disabled</b> while the item arrives: nothing sent; after the enable, the item.
  *   <li><b>First run in an outage</b>: alarm, no crash; afterwards it starts.

@@ -48,7 +48,7 @@ import tools.jackson.databind.node.ObjectNode;
  *       trying, for ever; where <i>an operator must change something</i> (403, 404, a request the
  *       service refuses) it does the same, more slowly, with an alarm that says so; only a
  *       <i>refused sign-in</i> (401, or the server's "needs signing in") makes it give up: after
- *       {@value #GIVE_UP_AFTER} polls in a row it stops polling, and the alarm stays. A <i>busy</i>
+ *       {@value #GIVE_UP_AFTER} times it stops polling, and the alarm stays. A <i>busy</i>
  *       server (no working memory, the flow backed up, the context full) raises the alarm and tries
  *       again next time, counting nothing. A service <i>not set up yet</i> (the poll throws {@link
  *       NotSetUp}) puts the node's own words in its status (no alarm), waits (at most {@link
@@ -76,7 +76,8 @@ import tools.jackson.databind.node.ObjectNode;
  */
 public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>, Triggerable<C> {
   /**
-   * Polls in a row with a refused sign-in before the trigger stops polling. It is the only trouble
+   * Refused sign-ins before the trigger stops polling, counted from the last poll that worked or
+   * that got past the sign-in; an outage in between says nothing of it. It is the only trouble
    * that ends in giving up, because there trying again can do harm: an account can be locked after
    * wrong logins.
    */
@@ -128,7 +129,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
      * alarm, keep trying at most every {@link #MAX_OUTAGE_WAIT}, never give up.
      */
     OUTAGE,
-    /** The sign-in was refused: alarm at once, stop polling after {@value #GIVE_UP_AFTER} in a row. */
+    /** The sign-in was refused: alarm at once, stop polling after {@value #GIVE_UP_AFTER}. */
     SIGN_IN,
     /**
      * The service refuses what the node asks for, or the node's settings cannot be used: alarm at
@@ -201,7 +202,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   // Guarded by pollLock (and read by stop, which runs once the poll has ended or been interrupted).
   private Instant notBefore;
   private int operatorTries;
-  private int signInInARow;
+  private int signInsRefused;
 
   /** Given up after refused sign-ins: no tick polls, until a poll by hand works. */
   private boolean gaveUp;
@@ -902,7 +903,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     unreachableTries = 0;
     outageTries = 0;
     operatorTries = 0;
-    signInInARow = 0;
+    signInsRefused = 0;
     gaveUp = false;
     if (notSetUpTries > 0) {
       host.statusText(null); // it works now
@@ -924,8 +925,10 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       unreachableTries = 0;
       outageTries = 0;
     }
-    if (kind != Trouble.SIGN_IN) {
-      signInInARow = 0;
+    if (kind == Trouble.OPERATOR_MUST_CHANGE
+        || kind == Trouble.STUCK
+        || kind == Trouble.NOT_SET_UP) {
+      signInsRefused = 0; // the sign-in was taken, or the service's settings have changed
     }
     switch (kind) {
       case UNREACHABLE ->
@@ -985,18 +988,18 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   }
 
   private void signIn(TriggerHost<C> host, Throwable e) {
-    signInInARow++;
+    signInsRefused++;
     String refused = serviceName(host.config()) + " refused the sign-in";
     String why = " (" + Why.inBrackets(e) + ")";
     notBefore = null; // a sign-in can come through any time: poll at the normal interval
-    if (signInInARow < GIVE_UP_AFTER) {
+    if (signInsRefused < GIVE_UP_AFTER) {
       String alarm = refused + why + ": the service may need signing in again";
       host.alarm(alarm);
       host.log()
           .warn(
               alarm
                   + " ("
-                  + signInInARow
+                  + signInsRefused
                   + " of "
                   + GIVE_UP_AFTER
                   + " before the trigger stops polling)");
@@ -1010,8 +1013,8 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
         "Polling has stopped: "
             + refused
             + " "
-            + signInInARow
-            + " polls in a row. Sign the service in again, then reset the node. More tries could lock"
+            + signInsRefused
+            + " times. Sign the service in again, then reset the node. More tries could lock"
             + " the account."
             + why;
     host.alarm(text);
