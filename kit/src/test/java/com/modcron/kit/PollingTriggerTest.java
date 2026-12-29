@@ -236,6 +236,25 @@ class PollingTriggerTest {
   }
 
   @Test
+  void aServiceNotSetUpInBetweenStartsTheCountAgainAsItsSettingsHaveChanged() {
+    try (NodeHarness h = start(harness())) {
+      feed.trouble = a -> Reply.of(401, "who?");
+      for (int i = 0; i < 4; i++) {
+        tick(h);
+      }
+      Feed.In.notSetUp = "Feed is not set up yet: the account 'My feed' needs its key.";
+      tick(h);
+      Feed.In.notSetUp = null;
+      for (int i = 0; i < 4; i++) {
+        tick(h);
+      }
+      assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
+      tick(h);
+      assertThat(h.alarm().text()).startsWith("Polling has stopped");
+    }
+  }
+
+  @Test
   void aPollByHandThatWorksStartsATriggerThatGaveUpAgain() throws Exception {
     try (NodeHarness h = start(harness())) {
       feed.trouble = a -> Reply.of(401, "who?");
