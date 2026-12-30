@@ -797,11 +797,12 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   /**
    * Reads pages from the saved place, sends their items and saves the place after each. Before an
    * item is sent, the working memory grows by the copies the engine makes of its payload's lists
-   * and objects, held until its page is sent: no room for them now is {@link Overloaded} (busy, the
+   * and objects, held until its page is sent and the place saved: no room for them now is {@link Overloaded} (busy, the
    * place kept, tried again next time, from the first item not yet sent); more than the server can
    * ever give says so in its words. On a page with an item without a key (which a busy round
    * would send again), each item's copies are held only while it is sent, so the items sent before
-   * never take the room of the next.
+   * never take the room of the next. The working memory a page brings ({@link Page#holding}) is held
+   * as long.
    */
   private int pollPages(TriggerHost<C> host, boolean byHand) throws Exception {
     com.modcron.node.MemoryLease[] copies = new com.modcron.node.MemoryLease[1];
@@ -845,6 +846,9 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
         }
       }
       Page page = poll(new Poll<>(this, host, place, byHand));
+      // The page's own lease is grown by the copies, not a second one taken beside it: the server
+      // gives more than the share only to a lease that is alone.
+      copies[0] = page.lease();
       if (cancellable) {
         answeredNow(); // it returned: its items are sent, and a trigger by hand waits for them
       }
@@ -885,11 +889,6 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
           sent.add(item.key());
         }
       }
-      if (copies[0] != null) {
-        // not kept for the next page: a long poll would run out of room for its own past pages
-        copies[0].close();
-        copies[0] = null;
-      }
       JsonNode next = page.place();
       if (next != null && !next.equals(place)) {
         moved = true;
@@ -905,6 +904,11 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
         if (ctx.get(SENT_KEY) != null) {
           ctx.delete(SENT_KEY);
         }
+      }
+      if (copies[0] != null) {
+        // not kept for the next page: a long poll would run out of room for its own past pages
+        copies[0].close();
+        copies[0] = null;
       }
       if (!page.more()) {
         return sentNow;

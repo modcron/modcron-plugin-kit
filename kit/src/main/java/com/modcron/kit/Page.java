@@ -2,6 +2,7 @@
 package com.modcron.kit;
 
 import com.modcron.node.Attachment;
+import com.modcron.node.MemoryLease;
 import java.util.List;
 import tools.jackson.databind.JsonNode;
 
@@ -13,10 +14,28 @@ import tools.jackson.databind.JsonNode;
  * @param place the saved place after these items (a cursor, a token, an offset), or null to keep
  *     the place as it is
  * @param more whether more is waiting after this page: the poll reads the next page at once
+ * @param lease the working memory that counts what the page holds, or null (see {@link #holding})
  */
-public record Page(List<Item> items, JsonNode place, boolean more) {
+public record Page(List<Item> items, JsonNode place, boolean more, MemoryLease lease) {
   public Page {
     items = List.copyOf(items);
+  }
+
+  /** A page that holds no working memory of the plugin's. */
+  public Page(List<Item> items, JsonNode place, boolean more) {
+    this(items, place, more, null);
+  }
+
+  /**
+   * The same page, with the working memory the plugin reserved for its items and its place. Without
+   * it they are counted by nobody from the moment the poll returns until they are sent and saved.
+   * The poll gives the lease up: the trigger grows it by the engine's copies of the items and
+   * closes it once the items are sent and the place is saved, or when that fails. So do not close
+   * it, as a {@code try (lease)} around the {@code return} would; a poll that throws before it
+   * returns the page still closes its own.
+   */
+  public Page holding(MemoryLease lease) {
+    return new Page(items, place, more, lease);
   }
 
   /** The last page of a poll. */
