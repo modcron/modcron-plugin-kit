@@ -40,11 +40,22 @@ final class NoRoom {
   }
 
   /** Whether the server says it can never give that much; false where it cannot say. */
-  private static boolean never(Overloaded e) {
+  static boolean never(Overloaded e) {
     try {
       return NEVER != null && (boolean) NEVER.invoke(e);
     } catch (ReflectiveOperationException cannotSay) {
       return false;
+    }
+  }
+
+  /** A refusal that no wait can mend, said as such to a server that can be told. */
+  static Overloaded neverOverloaded(String words) {
+    try {
+      return Overloaded.class
+          .getConstructor(String.class, String.class, String.class, boolean.class)
+          .newInstance(words, words, "", true);
+    } catch (ReflectiveOperationException older) {
+      return new Overloaded(words);
     }
   }
 }

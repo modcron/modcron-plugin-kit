@@ -11,6 +11,10 @@ limit); an answer has none by default: it is read as far as the server's working
 tree its JSON parses to. 50 MB for an answer asked for as an attachment (the attachment cap). A larger answer, or one
 the server has no room for, is an error in words, never an out-of-memory. _Avoid_: limit, max size.
 
+**Turn** — A node's right to read one answer that is larger than the server's working memory: only one such answer is
+read at a time in each plugin, until it has been read. The others wait for their turn and read on only a little meanwhile.
+_Avoid_: lock, queue.
+
 **Busy** — The server is short of room for a poll: no working memory, the flow has no room, or the context full. The
 trigger raises its alarm, keeps its saved place and tries again next time, counting nothing towards failing.
 

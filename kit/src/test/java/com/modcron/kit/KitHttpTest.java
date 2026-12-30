@@ -659,12 +659,12 @@ class KitHttpTest {
 
   /**
    * Working memory with a share, as a server's: a reservation that fits is given, a larger one only
-   * alone (nothing else held); a lease grows only within the share.
+   * alone (nothing else held); a lease that grows is alone while it is the only one.
    */
   static final class Share implements NodeMemory {
     final long share;
     long held;
-    long largestAlone;
+    long most;
     final List<Long> alone = new ArrayList<>();
     boolean waited;
     Duration waitedFor;
@@ -673,21 +673,26 @@ class KitHttpTest {
       this.share = share;
     }
 
-    void take(long bytes, boolean fresh) {
+    @Override
+    public long share() {
+      return share;
+    }
+
+    void take(long bytes, long mine) {
       if (held + bytes <= share) {
         held += bytes;
-      } else if (fresh && held == 0) {
+      } else if (held == mine) {
         held += bytes;
-        largestAlone = Math.max(largestAlone, bytes);
         alone.add(bytes);
       } else {
         throw new Overloaded("No working memory for " + bytes + " bytes now");
       }
+      most = Math.max(most, held);
     }
 
     @Override
     public MemoryLease reserve(long bytes) {
-      take(bytes, true);
+      take(bytes, 0);
       long[] mine = {bytes};
       return new MemoryLease() {
         @Override
@@ -697,7 +702,7 @@ class KitHttpTest {
 
         @Override
         public void grow(long more) {
-          take(more, false);
+          take(more, mine[0]);
           mine[0] += more;
         }
 
@@ -723,34 +728,28 @@ class KitHttpTest {
   }
 
   @Test
-  void anAnswerOfUnknownLengthLargerThanTheShareIsReadUnderReservationsTakenAloneAsItGrows()
-      throws Exception {
+  void anAnswerOfUnknownLengthLargerThanTheShareIsReadUnderOneLeaseThatGrows() throws Exception {
     long size = 3L * 1024 * 1024;
     Share share = new Share(1024 * 1024);
     service.then(Reply.chunked(size));
     try (KitHttp http = client().memory(share).build();
         KitAnswer a = http.send(KitRequest.get("/big").asAttachment())) {
       assertThat(a.size()).isEqualTo(size);
-      // never near twice the 50 MB attachment cap: at most twice the answer and a step
-      assertThat(share.alone).hasSizeGreaterThan(1).isSorted();
-      assertThat(share.largestAlone)
-          .isGreaterThanOrEqualTo(2 * size)
-          .isLessThanOrEqualTo(
-              com.modcron.node.MemoryEstimate.bytes(2 * (size + KitHttp.ALONE_STEP)));
-      assertThat(share.waited).isTrue();
+      // the pieces and the array they are joined in, and a step at most
+      assertThat(share.most).isBetween(2 * size, 2 * size + AnswerMemory.STEP);
     }
     assertThat(share.held).isZero();
   }
 
   @Test
-  void theJoinTakenAloneIsExactlyTwiceTheAnswer() throws Exception {
+  void theJoinPastTheShareIsCountedAsTwiceTheAnswer() throws Exception {
     long size = 3L * 1024 * 1024;
     Share share = new Share(4L * 1024 * 1024);
     service.then(Reply.chunked(size));
     try (KitHttp http = client().memory(share).build();
         KitAnswer a = http.send(KitRequest.get("/big"))) {
       assertThat(a.size()).isEqualTo(size);
-      assertThat(share.alone).containsExactly(com.modcron.node.MemoryEstimate.bytes(2 * size));
+      assertThat(share.most).isBetween(2 * size, 2 * size + 64 * 1024);
     }
     assertThat(share.held).isZero();
   }
@@ -813,6 +812,20 @@ class KitHttpTest {
     }
     assertThat(share.waited).isFalse();
     assertThat(share.waitedFor).isNull();
+    mine.close();
+  }
+
+  @Test
+  void aCallMadeWhileHoldingMemoryDoesNotWaitForTheFirstPieceEither() {
+    Share share = new Share(1024 * 1024);
+    MemoryLease mine = share.reserve(1024 * 1024); // no room for even one piece
+    service.then(Reply.chunked(3L * 1024 * 1024));
+    try (KitHttp http = client().memory(share).build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.get("/big").holding()))
+          .isInstanceOf(Overloaded.class);
+    }
+    assertThat(share.waited).isFalse();
+    assertThat(share.held).isEqualTo(1024 * 1024);
     mine.close();
   }
 

@@ -222,6 +222,8 @@ public final class KitHttp implements AutoCloseable {
   private final BeforeTry beforeTry;
   private final Secrets secrets;
   private final NodeMemory memory;
+  private final long heap;
+  private final Duration readOnPace;
   private final boolean simulating;
   private final boolean holding;
   private final Logger log;
@@ -250,6 +252,8 @@ public final class KitHttp implements AutoCloseable {
     this.beforeTry = b.beforeTry;
     this.secrets = Secrets.of(b.secrets);
     this.memory = b.memory;
+    this.heap = b.heap;
+    this.readOnPace = b.readOnPace;
     this.simulating = b.simulating;
     this.holding = b.holding;
     this.log = b.log;
@@ -525,12 +529,24 @@ public final class KitHttp implements AutoCloseable {
         }
         boolean wait = !(holding || r.holding);
         asked[0] = MemoryEstimate.bytes(length >= 0 ? length : CHUNK);
-        lease[0] = first(length, limit, wait);
+        if (length >= 0) {
+          lease[0] = first(length, limit, wait);
+        }
         byte[] body = read(in, length, cap, lease, asked, s, r.attachment, status, limit, wait);
         KitAnswer a = new KitAnswer(status, h, body, lease[0], service, safe ? null : sent);
         lease[0] = null;
         return a;
       } catch (CallFailed e) {
+        if (!safe && e.kind() == CallFailed.Kind.STOPPED) {
+          throw failed(
+              s,
+              CallFailed.Kind.STOPPED,
+              CallFailed.sentWords(sent, "the node is stopping"),
+              status,
+              null,
+              true,
+              "");
+        }
         if (safe || e.kind() != CallFailed.Kind.TOO_LARGE) {
           throw e;
         }
@@ -766,6 +782,18 @@ public final class KitHttp implements AutoCloseable {
     return safe ? what : what + NOT_REPEATED;
   }
 
+  /** The failure of a call that ends because the node is stopping. */
+  private CallFailed stopping(Secrets s) {
+    return failed(
+        s,
+        CallFailed.Kind.STOPPED,
+        "The call to " + service + " was ended: the node is stopping",
+        0,
+        null,
+        false,
+        "");
+  }
+
   private void waitThenRetry(Secrets s, Duration wait, String why, int attempt) throws CallFailed {
     if (log != null) {
       log.info(
@@ -829,19 +857,16 @@ public final class KitHttp implements AutoCloseable {
   }
 
   /**
-   * Reads the answer under the working memory in {@code lease[0]}. An answer of unknown length is
+   * Reads the answer under working memory: that in {@code lease[0]} for an answer that says its
+   * length; for another it is taken here, and left in {@code lease[0]}. An answer of unknown length is
    * read in chunks, each counted as it comes, then joined into one array: for the moment of the
    * join, the chunks and the array are both held, so twice its length is counted.
    *
-   * <p>When the share has no room for the next chunk or the join, the client gives its lease back
-   * and takes twice (what it has read so far and {@link #ALONE_STEP} more; at most twice the cap;
-   * for the join, exactly twice the answer) as one reservation, which the server gives alone
-   * (nothing else held, the heap has room); when the answer outgrows it, again so. Never more than
-   * the answer needs by a step, so an answer that fits alone is read. It waits for each up to the
-   * call's time limit (a simulated call does not wait): without the wait, two nodes reading large
-   * answers at once each refuse the other, poll after poll; with it, one reads while the other
-   * waits, the chunks it has read meanwhile in the heap but not counted. Refused, it is {@code
-   * Overloaded}, as any reservation.
+   * <p>Past the server's share such answers are read one at a time ({@link AnswerMemory}): without
+   * the wait for the turn, two nodes reading large answers at once each refuse the other, poll after
+   * poll. An answer whose pieces and joined array can never fit in the heap together is refused as
+   * soon as that shows. A simulated call does not wait. Refused, it is {@code Overloaded}, as any
+   * reservation.
    */
   byte[] read(
       InputStream in,
@@ -865,110 +890,94 @@ public final class KitHttp implements AutoCloseable {
       }
       return data;
     }
-    List<byte[]> chunks = new ArrayList<>();
-    long total = 0;
-    long alone = -1; // what the reservation taken alone covers (chunks and array); -1: none yet
-    while (true) {
-      byte[] chunk = in.readNBytes(CHUNK);
-      if (chunk.length == 0) {
-        break;
-      }
-      total += chunk.length;
-      if (total > cap) {
-        throw tooLarge(s, cap, attachment, status);
-      }
-      if (!chunks.isEmpty()) {
-        alone = fit(lease, asked, alone, chunk.length, total, false, cap, limit, wait);
-      }
-      chunks.add(chunk);
-      if (chunk.length < CHUNK) {
-        break;
-      }
+    Chunks chunks = new Chunks(in, cap, () -> tooLarge(s, cap, attachment, status));
+    AnswerMemory room =
+        new AnswerMemory(
+            memory, lease, asked, limit, wait, simulating, heap, service, chunks, readOnPace,
+            () -> stopping(s));
+    room.begin(CHUNK);
+    while (!chunks.ended()) {
+      chunks.next();
+      room.read();
     }
-    if (chunks.size() == 1) {
-      return chunks.getFirst(); // already the whole answer
+    if (chunks.read.isEmpty()) {
+      return new byte[0];
     }
-    // The whole answer in one array, beside the chunks until they are dropped.
-    fit(lease, asked, alone, total, total, true, cap, limit, wait);
+    if (chunks.read.size() == 1) {
+      return chunks.read.getFirst(); // already the whole answer
+    }
+    room.join();
+    long total = chunks.total();
     byte[] data = new byte[(int) total];
     int at = 0;
-    for (byte[] c : chunks) {
+    for (byte[] c : chunks.read) {
       System.arraycopy(c, 0, data, at, c.length);
       at += c.length;
     }
     return data;
   }
 
-  /**
-   * The first reservation for an answer: its length when it says one, else a chunk. When the share
-   * has no room now, a known length waits for it up to the call's time limit (a simulated call does
-   * not wait), as an answer of unknown length waits for its reservation taken alone: an answer
-   * larger than the share is given alone once nothing else is held, so a large download is not
-   * refused only because another node held a few KiB at that moment. Refused after the wait, it is
-   * {@code Overloaded}, in the server's words.
-   */
-  private MemoryLease first(long length, Duration limit, boolean wait) {
-    long bytes = MemoryEstimate.bytes(length >= 0 ? length : CHUNK);
-    try {
-      return memory.reserve(bytes);
-    } catch (com.modcron.node.Overloaded noRoomNow) {
-      if (length < 0 || simulating || !wait) {
-        throw noRoomNow;
+  /** An answer of unknown length as it is read: up to {@code cap} bytes. */
+  private static final class Chunks implements ReadOn.Pieces {
+    /**
+     * While the answer waits, {@link ReadOn}'s thread adds to it: to be read only once that has
+     * finished ({@link ReadOn#finish}).
+     */
+    final List<byte[]> read = new ArrayList<>();
+    private final InputStream in;
+    private final long cap;
+    private final java.util.function.Supplier<CallFailed> tooLarge;
+    // written by one thread at a time; a refusal's words may be made while another still reads
+    private volatile long total;
+    private volatile boolean ended;
+
+    Chunks(InputStream in, long cap, java.util.function.Supplier<CallFailed> tooLarge) {
+      this.in = in;
+      this.cap = cap;
+      this.tooLarge = tooLarge;
+    }
+
+    @Override
+    public void next() throws IOException, CallFailed {
+      byte[] chunk = in.readNBytes(CHUNK);
+      total = total + chunk.length;
+      if (total > cap) {
+        throw tooLarge.get();
       }
-      return memory.reserve(bytes, limit);
+      if (chunk.length > 0) {
+        read.add(chunk);
+      }
+      ended = chunk.length < CHUNK;
+    }
+
+    @Override
+    public long total() {
+      return total;
+    }
+
+    @Override
+    public boolean ended() {
+      return ended;
     }
   }
 
-  /** What a reservation taken alone covers beyond what was read, for chunks and array each. */
-  static final long ALONE_STEP = 512 * 1024;
-
   /**
-   * Makes room for {@code more} bytes, {@code total} read so far ({@code join}: for joining them).
-   * Before any reservation is taken alone ({@code alone} &lt; 0) the lease grows; when the share
-   * refuses, or later when the answer outgrows the reservation, the lease is given back and twice
-   * {@code total} and a step (the join: exactly twice it) is taken alone, waiting for it. Returns
-   * what the reservation alone covers, or -1 while there is none; {@code asked[0]} is what the last
-   * ask came to, for the words of a refusal.
+   * The reservation for an answer that says its length. When the share has no room now, it waits up
+   * to the call's time limit, and longer while another large answer is being read (a simulated call
+   * does not wait): an answer larger than the share is given its memory alone once nothing else is
+   * held, so a large download is not refused only because another node held a few KiB at that
+   * moment. Refused after the wait, it is {@code Overloaded}.
    */
-  private long fit(
-      MemoryLease[] lease,
-      long[] asked,
-      long alone,
-      long more,
-      long total,
-      boolean join,
-      long cap,
-      Duration limit,
-      boolean wait) {
-    if (alone < 0) {
-      asked[0] = lease[0].bytes() + MemoryEstimate.bytes(more);
-      try {
-        lease[0].grow(MemoryEstimate.bytes(more));
-        return -1;
-      } catch (com.modcron.node.Overloaded noRoom) {
-        if (!wait) {
-          throw noRoom; // the caller holds memory: a reservation alone cannot be given, none is waited for
-        }
-        // taken alone below
+  private MemoryLease first(long length, Duration limit, boolean wait) {
+    long bytes = MemoryEstimate.bytes(length);
+    try {
+      return memory.reserve(bytes);
+    } catch (com.modcron.node.Overloaded noRoomNow) {
+      if (simulating || !wait) {
+        throw noRoomNow;
       }
-    } else if (2 * total <= alone) {
-      return alone; // the chunks and the array still fit in what it holds
+      return AnswerMemory.reserve(memory, bytes, limit, service, null, false);
     }
-    if (!wait) {
-      asked[0] = lease[0].bytes() + MemoryEstimate.bytes(more);
-      lease[0].grow(MemoryEstimate.bytes(more)); // refused at once, as it is
-      return -1;
-    }
-    long cover =
-        join
-            ? 2 * total // the join: exactly the chunks and the array
-            : 2 * Math.min(cap, total + ALONE_STEP);
-    lease[0].close();
-    lease[0] = null;
-    long bytes = MemoryEstimate.bytes(cover);
-    asked[0] = bytes;
-    lease[0] = simulating ? memory.reserve(bytes) : memory.reserve(bytes, limit);
-    return cover;
   }
 
   /**
@@ -1283,6 +1292,8 @@ public final class KitHttp implements AutoCloseable {
     private BeforeTry beforeTry;
     private final Set<String> secrets = new LinkedHashSet<>();
     private NodeMemory memory = NodeMemory.UNCOUNTED;
+    private long heap = Runtime.getRuntime().maxMemory();
+    private Duration readOnPace = ReadOn.PACE;
     private boolean simulating;
     private boolean holding;
     private Logger log;
@@ -1352,6 +1363,18 @@ public final class KitHttp implements AutoCloseable {
       if (value != null) {
         secrets.add(value);
       }
+      return this;
+    }
+
+    /** How often a waiting answer is read on, for a test. */
+    Builder readOnPace(Duration pace) {
+      this.readOnPace = pace;
+      return this;
+    }
+
+    /** The server's heap, for a test: this JVM's otherwise. */
+    Builder heap(long bytes) {
+      this.heap = bytes;
       return this;
     }
 
