@@ -464,6 +464,46 @@ class PollingTriggerTest {
     }
   }
 
+  /** Said once for each time without a sign-in: after a working poll, or other trouble, again. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void eachTimeWithoutASignInIsSaidInTheLog(boolean worksInBetween) {
+    try (NodeHarness h = start(harness())) {
+      for (int time = 1; time <= 2; time++) {
+        h.accessTokenNeedsSigningIn("acc");
+        tick(h);
+        tick(h);
+        assertThat(h.logLines())
+            .filteredOn(
+                l ->
+                    l.level() == com.modcron.engine.LogLevel.WARN
+                        && l.text().startsWith("Feed is not signed in"))
+            .hasSize(time);
+        h.accessToken("acc", "tok-2");
+        feed.trouble = worksInBetween ? null : a -> Reply.of(404, "no such feed");
+        tick(h);
+      }
+    }
+  }
+
+  /** The service was away, then not signed in: when it works, that is no return from the outage. */
+  @Test
+  void anOutageIsOverOnceTheServiceIsNotSignedIn() {
+    try (NodeHarness h = start(harness())) {
+      feed.trouble = a -> Reply.of(503, "down");
+      tick(h);
+      assertThat(h.alarm().text()).startsWith("No usable answer from Feed since");
+      h.accessTokenNeedsSigningIn("acc");
+      tick(h);
+      assertThat(h.alarm().text()).startsWith("Feed is not signed in");
+      feed.trouble = null;
+      h.accessToken("acc", "tok-2");
+      tick(h);
+      assertThat(h.alarm()).isNull();
+      assertThat(h.log()).noneMatch(l -> l.startsWith("Reached Feed again after"));
+    }
+  }
+
   @Test
   void refusedSignInsCountOnAcrossATimeWithoutASignIn() {
     try (NodeHarness h = start(harness())) {
