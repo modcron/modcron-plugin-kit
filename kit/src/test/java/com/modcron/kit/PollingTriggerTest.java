@@ -432,12 +432,52 @@ class PollingTriggerTest {
     }
   }
 
+  /**
+   * The server holds no sign-in for the service, so no call is made. It was counted as a refused
+   * sign-in once: the trigger stopped after five polls, and signing in did not start it again.
+   */
   @Test
-  void theServersNeedsSigningInIsARefusedSignIn() {
+  void aServiceNotSignedInIsNotCalledCountsNothingAndGoesOnAfterTheSignIn() {
     try (NodeHarness h = start(harness())) {
       h.accessTokenNeedsSigningIn("acc");
+      feed.items.add("a");
+      int asked = standIn.asked().size();
+      String text =
+          "Feed is not signed in: open the service 'acc' in Settings › Services and press Sign in."
+              + " The trigger goes on by itself after that.";
+      for (int i = 0; i < 2 * PollingTrigger.GIVE_UP_AFTER; i++) {
+        tick(h);
+        assertThat(h.alarm()).isNotNull();
+        assertThat(h.alarm().text()).isEqualTo(text);
+      }
+      assertThat(standIn.asked()).as("no call").hasSize(asked);
+      assertThat(h.logLines())
+          .filteredOn(l -> l.level() == com.modcron.engine.LogLevel.WARN && l.text().equals(text))
+          .as("said once in the log, not at every poll")
+          .hasSize(1);
+      assertThat(h.report().status()).isEqualTo(NodeStatus.ENABLED);
+      assertThat(h.report().crashes()).isZero();
+      h.accessToken("acc", "tok-2");
       tick(h);
-      assertThat(h.alarm().text()).startsWith("Feed refused the sign-in");
+      assertThat(sent(h)).containsExactly("a");
+      assertThat(h.alarm()).isNull();
+    }
+  }
+
+  @Test
+  void refusedSignInsCountOnAcrossATimeWithoutASignIn() {
+    try (NodeHarness h = start(harness())) {
+      feed.trouble = a -> Reply.of(401, "who?");
+      for (int i = 0; i < PollingTrigger.GIVE_UP_AFTER - 1; i++) {
+        tick(h);
+      }
+      h.accessTokenNeedsSigningIn("acc");
+      tick(h);
+      tick(h);
+      assertThat(h.alarm().text()).startsWith("Feed is not signed in");
+      h.accessToken("acc", "tok-2");
+      tickAfterGivingUp(h); // the fifth refusal
+      assertGaveUp(h);
     }
   }
 

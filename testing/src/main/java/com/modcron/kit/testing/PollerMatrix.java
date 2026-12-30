@@ -31,7 +31,10 @@ import java.util.function.Function;
  *       the alarm is over and the item sent.
  *   <li><b>An operator must change something</b> (400, 403, an answer over the cap): the same, with
  *       an alarm that says so from the first poll on.
- *   <li><b>Refused sign-in</b> (401, needs signing in): the alarm from the first poll on; after five
+ *   <li><b>Not signed in</b> (the server's {@code NeedsSigningIn}): enabled throughout, the service
+ *       not called, an alarm that says so from the first poll on; after the sign-in, with no start
+ *       by hand, the alarm over and the item sent.
+ *   <li><b>Refused sign-in</b> (401): the alarm from the first poll on; after five
  *       polls the service is not asked again, with no crash and the alarm standing: hard failed
  *       where the server's {@code TriggerHost} has {@code hardFail}, enabled where it has not; after
  *       the node is started again, the alarm over, the item sent.
@@ -75,6 +78,7 @@ public final class PollerMatrix {
   public enum Expect {
     OUTAGE,
     SIGN_IN,
+    NOT_SIGNED_IN,
     OPERATOR_MUST_CHANGE,
     /**
      * The same as {@link #OPERATOR_MUST_CHANGE}.
@@ -277,7 +281,7 @@ public final class PollerMatrix {
       cases.add(
           new Case(
               "token: needs signing in",
-              Expect.SIGN_IN,
+              Expect.NOT_SIGNED_IN,
               new Breakage() {
                 @Override
                 public void breakIt(FakeService f, NodeHarness h, PollerMatrix m) {
@@ -450,12 +454,17 @@ public final class PollerMatrix {
         }
         boolean alarmDuring = false;
         boolean alarmFromTheFirst = false;
+        int askedAtTheFirst = 0;
         for (int i = 0; i < 7; i++) {
           tick(h);
           alarmDuring |= h.alarm() != null;
-          if (i == 0) alarmFromTheFirst = alarmDuring;
+          if (i == 0) {
+            alarmFromTheFirst = alarmDuring;
+            askedAtTheFirst = asked(fake);
+          }
         }
         String standing = h.alarm() == null ? "" : h.alarm().text();
+        boolean called = c.expect() == Expect.NOT_SIGNED_IN && asked(fake) > askedAtTheFirst;
         boolean askedAgain = false;
         if (c.expect() == Expect.SIGN_IN) {
           int asked = asked(fake);
@@ -482,6 +491,12 @@ public final class PollerMatrix {
         if (askedAgain) {
           problem = and(problem, "asked again after giving up");
         }
+        if (called) {
+          problem = and(problem, "called while not signed in");
+        }
+        if (c.expect() == Expect.NOT_SIGNED_IN && !standing.contains("is not signed in")) {
+          problem = and(problem, "the alarm does not say that the service is not signed in");
+        }
         if (fromTheFirst(c.expect()) && !alarmFromTheFirst) {
           problem = and(problem, "no alarm at the first poll");
         }
@@ -490,6 +505,7 @@ public final class PollerMatrix {
         }
         if (fromTheFirst(c.expect())
             && c.expect() != Expect.SIGN_IN
+            && c.expect() != Expect.NOT_SIGNED_IN
             && !standing.contains("needs a change by an operator")) {
           problem = and(problem, "the alarm does not say an operator must change something");
         }
@@ -512,7 +528,10 @@ public final class PollerMatrix {
   }
 
   private static boolean fromTheFirst(Expect e) {
-    return e == Expect.SIGN_IN || e == Expect.OPERATOR_MUST_CHANGE || e == Expect.STUCK;
+    return e == Expect.SIGN_IN
+        || e == Expect.NOT_SIGNED_IN
+        || e == Expect.OPERATOR_MUST_CHANGE
+        || e == Expect.STUCK;
   }
 
   private static String and(String problem, String more) {
@@ -571,7 +590,7 @@ public final class PollerMatrix {
       String id) {
     List<String> problems = new ArrayList<>();
     switch (expect) {
-      case OUTAGE, FIRST_RUN_OUTAGE, SIGN_IN, OPERATOR_MUST_CHANGE, STUCK -> {
+      case OUTAGE, FIRST_RUN_OUTAGE, SIGN_IN, NOT_SIGNED_IN, OPERATOR_MUST_CHANGE, STUCK -> {
         NodeStatus wanted =
             expect == Expect.SIGN_IN && SERVER_HARD_FAILS
                 ? NodeStatus.HARD_FAILED

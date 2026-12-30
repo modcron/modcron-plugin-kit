@@ -53,9 +53,11 @@ import tools.jackson.databind.node.ObjectNode;
  *       service cannot be reached, or answers "not now") the trigger raises the alarm and keeps
  *       trying, for ever; where <i>an operator must change something</i> (403, 404, a request the
  *       service refuses) it does the same, more slowly, with an alarm that says so; only a
- *       <i>refused sign-in</i> (401, or the server's "needs signing in") makes it give up: after
- *       {@value #GIVE_UP_AFTER} times it stops polling, and the alarm stays; on a server of Node
- *       API 0.25 or newer it is hard failed instead, at once. A <i>busy</i>
+ *       <i>refused sign-in</i> (401) makes it give up: after {@value #GIVE_UP_AFTER} times it stops polling, and the alarm stays; on a server of Node
+ *       API 0.25 or newer it is hard failed instead, at once. A service that is <i>not signed in</i>
+ *       (the server's "needs signing in": never signed in, signed out, its token's renewal refused)
+ *       counts nothing: no call is made, the alarm says to sign in, and the first poll after that
+ *       goes on. A <i>busy</i>
  *       server (no working memory, the flow has no room, the context full) raises the alarm and tries
  *       again next time, counting nothing. A service <i>not set up yet</i> (the poll throws {@link
  *       NotSetUp}) puts the node's own words in its status (no alarm), waits (at most {@link
@@ -144,6 +146,11 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     /** The sign-in was refused: alarm at once, stop polling after {@value #GIVE_UP_AFTER}. */
     SIGN_IN,
     /**
+     * The service is not signed in at the server, so no call can be made: alarm at once, look again
+     * at every tick, count nothing, never give up. No account can be locked by it.
+     */
+    NOT_SIGNED_IN,
+    /**
      * The service refuses what the node asks for, or the node's settings cannot be used: alarm at
      * once, keep trying at most every {@link #MAX_STUCK_WAIT}, never give up. The error's words say
      * what to change.
@@ -215,6 +222,9 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   private Instant notBefore;
   private int operatorTries;
   private int signInsRefused;
+
+  /** The log has said that the service is not signed in: further polls say it quietly. */
+  private boolean saidNotSignedIn;
 
   /**
    * {@code TriggerHost.hardFail(String)} where the server's Node API has it, else null. Looked up
@@ -301,7 +311,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
 
   /**
    * What kind of trouble a failure is. By default a {@link CallFailed} is sorted by its kind and
-   * status, {@link NeedsSigningIn} is {@link Trouble#SIGN_IN}, {@link Overloaded} and {@link
+   * status, {@link NeedsSigningIn} is {@link Trouble#NOT_SIGNED_IN}, {@link Overloaded} and {@link
    * ContextFull} are {@link Trouble#BUSY}, and everything not known is {@link Trouble#OUTAGE}: a
    * trigger that tries once too often does less harm than one that stops for a passing fault.
    */
@@ -320,7 +330,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       return Trouble.NOT_SET_UP;
     }
     if (e instanceof NeedsSigningIn) {
-      return Trouble.SIGN_IN;
+      return Trouble.NOT_SIGNED_IN;
     }
     if (e instanceof Overloaded || e instanceof ContextFull) {
       return Trouble.BUSY;
@@ -949,6 +959,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     outageTries = 0;
     operatorTries = 0;
     signInsRefused = 0;
+    saidNotSignedIn = false;
     gaveUp = false;
     if (notSetUpTries > 0) {
       host.statusText(null); // it works now
@@ -966,7 +977,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     }
     boolean outage = kind == Trouble.OUTAGE || kind == Trouble.UNREACHABLE;
     if (!outage && kind != Trouble.BUSY && outageSince != null) {
-      outageSince = null; // it answered, if with an error
+      outageSince = null; // it answered, if with an error, or it is not the service that is away
       unreachableTries = 0;
       outageTries = 0;
     }
@@ -975,11 +986,15 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
         || kind == Trouble.NOT_SET_UP) {
       signInsRefused = 0; // the sign-in was taken, or the service's settings have changed
     }
+    if (kind != Trouble.NOT_SIGNED_IN) {
+      saidNotSignedIn = false;
+    }
     switch (kind) {
       case UNREACHABLE ->
           outage(host, every, began, e, kind, backoff(++unreachableTries, MAX_UNREACHABLE_WAIT));
       case OUTAGE -> outage(host, every, began, e, kind, backoff(++outageTries, MAX_OUTAGE_WAIT));
       case SIGN_IN -> signIn(host, e);
+      case NOT_SIGNED_IN -> notSignedIn(host, e);
       case OPERATOR_MUST_CHANGE, STUCK -> operatorMustChange(host, every, began, e);
       case BUSY -> busy(host, e);
       case NOT_SET_UP -> notSetUp(host, every, began, e);
@@ -1030,6 +1045,23 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
                 + "): "
                 + Why.of(e));
     waitAfter(began, wait, every);
+  }
+
+  /** The count of refused sign-ins stays as it is: the service was not asked, so it refused nothing. */
+  private void notSignedIn(TriggerHost<C> host, Throwable e) {
+    notBefore = null; // someone can sign it in any time: look at the normal interval
+    String text =
+        serviceName(host.config())
+            + " is not signed in: open "
+            + (e instanceof NeedsSigningIn n ? "the service '" + n.service() + "'" : "its service")
+            + " in Settings › Services and press Sign in. The trigger goes on by itself after that.";
+    host.alarm(text); // the same text again writes no event
+    if (saidNotSignedIn) {
+      host.log().debug(text);
+    } else {
+      host.log().warn(text);
+    }
+    saidNotSignedIn = true;
   }
 
   private void signIn(TriggerHost<C> host, Throwable e) {

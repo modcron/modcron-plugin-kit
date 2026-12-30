@@ -39,6 +39,10 @@ says it may or may not have been carried out. _Avoid_: idempotent retry (in pros
 or 425, a web page, or an error the kit does not know. The wait grows to at most 15 minutes and is never shorter than
 the service asks for, up to that maximum. _Not the core's Not now (a message handed back to its inbox)._
 
+**Not signed in** — The server holds no sign-in for the service: nobody has signed it in, it was signed out, or the
+renewal of its token was refused. No call is made, so it is no refused sign-in and counts nothing. The alarm says to
+sign in, and the trigger goes on by itself after that. _Avoid_: signed out (for all three), needs authentication.
+
 **Operator must change something** — The service refused what the node asks for (403, 404, 410, 400), or the node's
 settings cannot be used. The alarm goes up at once and says what to change; the trigger tries again at most every 5
 minutes and never gives up.
@@ -51,7 +55,7 @@ a poll works; it never gives up. _Avoid_: downtime, error (for this kind).
 **Poll** — One look at a service for what is new, from the saved place; it reads page after
 page while there is more.
 
-**Refused sign-in** — The service answered 401 or refused the login, or the server says the service needs signing in.
+**Refused sign-in** — The service answered 401 or refused the login.
 The alarm goes up at once. After 5 refused sign-ins the trigger stops polling, and its alarm stays: trying again can do
 harm, as an account can be locked after wrong logins. On a server of Node API 0.25 or newer the trigger is hard failed
 instead. An outage in between does not start the count again; a poll that
