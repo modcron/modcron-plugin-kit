@@ -48,7 +48,8 @@ a poll works; it never gives up. _Avoid_: downtime, error (for this kind).
 
 **Page** — What one look at a service found: the items, in order, and the place after them.
 
-**Poll** — One look at a service for what is new, from the saved place; it may read several pages.
+**Poll** — One look at a service for what is new, from the saved place; it reads page after
+page while there is more.
 
 **Refused sign-in** — The service answered 401 or refused the login, or the server says the service needs signing in.
 The alarm goes up at once. After 5 refused sign-ins the trigger stops polling, and its alarm stays: trying again can do

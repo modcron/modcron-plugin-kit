@@ -46,6 +46,9 @@ import tools.jackson.databind.node.ObjectNode;
  *       page is read again, also across a stop and a start. The place is kept under {@link
  *       #PLACE_KEY}, the same in every version of the plugin; an older version's place is taken
  *       over through {@link #upgradePlace}.
+ *   <li><b>One poll reads all there is</b>, page after page, while the service says there is more
+ *       and the pages bring it further (see {@link #MAX_PAGES}); each page's items are sent before
+ *       the next is read, so a flow with no room slows the reading down.
  *   <li><b>Trouble, told apart by who can end it</b> ({@link Trouble}): in an <i>outage</i> (the
  *       service cannot be reached, or answers "not now") the trigger raises the alarm and keeps
  *       trying, for ever; where <i>an operator must change something</i> (403, 404, a request the
@@ -57,7 +60,7 @@ import tools.jackson.databind.node.ObjectNode;
  *       again next time, counting nothing. A service <i>not set up yet</i> (the poll throws {@link
  *       NotSetUp}) puts the node's own words in its status (no alarm), waits (at most {@link
  *       #MAX_NOT_SET_UP_WAIT}) and never gives up.
- *   <li><b>Alarms</b> clear on the next poll that works.
+ *   <li><b>Alarms</b> clear on the next poll that works, at its first page that brings it further.
  *   <li><b>Waits</b> grow 2, 4, 8 … s with jitter, at most {@link #MAX_UNREACHABLE_WAIT} while the
  *       service cannot be reached, {@link #MAX_OUTAGE_WAIT} while it answers "not now" (never
  *       shorter than what it asked for, up to that maximum) and {@link #MAX_STUCK_WAIT} while an
@@ -102,7 +105,12 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   /** The longest wait between two polls while an operator must change something. */
   public static final Duration MAX_STUCK_WAIT = Duration.ofMinutes(5);
 
-  /** The most pages one poll reads before it leaves the rest to the next. */
+  /**
+   * The most pages in a row that bring a poll no further (no item sent, or the place not moved)
+   * before it leaves the rest to the next: a service that says "more" for ever is not asked for
+   * ever. A poll that gets further has no limit, as a plugin may put one large item on a page. A poll
+   * by hand reads at most this many pages in all, because its caller waits for it.
+   */
   public static final int MAX_PAGES = 100;
 
   /**
@@ -789,7 +797,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   /**
    * Reads pages from the saved place, sends their items and saves the place after each. Before an
    * item is sent, the working memory grows by the copies the engine makes of its payload's lists
-   * and objects, held until the round ends: no room for them now is {@link Overloaded} (busy, the
+   * and objects, held until its page is sent: no room for them now is {@link Overloaded} (busy, the
    * place kept, tried again next time, from the first item not yet sent); more than the server can
    * ever give says so in its words. On a page with an item without a key (which a busy round
    * would send again), each item's copies are held only while it is sent, so the items sent before
@@ -824,7 +832,11 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
         place = older;
       }
     }
-    for (int pages = 0; pages < MAX_PAGES; pages++) {
+    int noFurther = 0; // pages in a row
+    boolean works = false;
+    for (int pages = 1; ; pages++) {
+      int sentBefore = sentNow;
+      boolean moved = false;
       checkNotStopped();
       boolean cancellable = longPollMode && !byHand;
       if (cancellable) {
@@ -873,8 +885,14 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
           sent.add(item.key());
         }
       }
+      if (copies[0] != null) {
+        // not kept for the next page: a long poll would run out of room for its own past pages
+        copies[0].close();
+        copies[0] = null;
+      }
       JsonNode next = page.place();
       if (next != null && !next.equals(place)) {
+        moved = true;
         place = next;
         remembered = new Remembered(next, newKeys());
         try {
@@ -891,8 +909,19 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       if (!page.more()) {
         return sentNow;
       }
+      if (moved && sentNow > sentBefore) {
+        noFurther = 0;
+        if (!works) {
+          works = true;
+          succeeded(host); // now, not at the end: a long poll must not stand under an old alarm
+        }
+      } else {
+        noFurther++;
+      }
+      if (noFurther >= MAX_PAGES || (byHand && pages >= MAX_PAGES)) {
+        return sentNow;
+      }
     }
-    return sentNow;
   }
 
   // ---------------------------------------------------------------- outcomes
