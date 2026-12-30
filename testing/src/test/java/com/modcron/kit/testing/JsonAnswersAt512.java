@@ -73,10 +73,15 @@ public final class JsonAnswersAt512 {
   static Run run(String shape, int bytes, int pollers, boolean sendTree, int waitSeconds)
       throws Exception {
     String json = body(shape, bytes);
+    return run(Answer.json(json), pollers, sendTree, waitSeconds);
+  }
+
+  /** The same with this answer. */
+  static Run run(Answer answer, int pollers, boolean sendTree, int waitSeconds) throws Exception {
     String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
     try (FakeService fake = FakeService.start()) {
       for (int i = 1; i <= pollers; i++) {
-        fake.on("GET", "/f" + i, s -> Answer.json(json));
+        fake.on("GET", "/f" + i, s -> answer);
       }
       List<String> cmd = new ArrayList<>(List.of(java));
       cmd.addAll(Heap512.OPTIONS);

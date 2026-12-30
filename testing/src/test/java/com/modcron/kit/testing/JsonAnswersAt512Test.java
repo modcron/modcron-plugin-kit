@@ -3,6 +3,7 @@ package com.modcron.kit.testing;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.modcron.kit.testing.FakeService.Answer;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -57,5 +58,14 @@ class JsonAnswersAt512Test {
       assertThat(r.outOfMemory()).as(r.output()).isFalse();
       assertThat(r.sent()).as(pollers + " at once\n" + r.output()).isEqualTo(pollers);
     }
+  }
+
+  /** Two at once with no length, each asking for more as it is read: both are delivered. */
+  @Test
+  void twoFiveMbAnswersWithNoLengthAreBothDelivered() throws Exception {
+    Answer text = Answer.generated("{\"text\":\"", 5 << 20, "\"}");
+    JsonAnswersAt512.Run r = JsonAnswersAt512.run(text, 2, false, 60);
+    assertThat(r.outOfMemory()).as(r.output()).isFalse();
+    assertThat(r.sent()).as(r.output()).isEqualTo(2);
   }
 }
