@@ -131,10 +131,15 @@ class PageLeaseTest {
   }
 
   @Test
-  void aPageThatCannotBeSentGivesItsLeaseBackAndIsReadAgain() {
+  void aPageRefusedRoomGivesItsLeaseBackSaysSoAndIsReadAgain() {
     full = true;
     try (NodeHarness h = start()) {
-      assertThat(h.alarm()).as("busy").isNotNull();
+      String refused =
+          "Polling Leased was refused room, so it keeps its place and tries again at the next poll"
+              + " (No working memory now)";
+      assertThat(h.alarm()).isNotNull();
+      assertThat(h.alarm().text()).isEqualTo(refused);
+      assertThat(h.log()).as("the same words").anyMatch(l -> l.contains(refused));
       assertThat(PollingTriggerTest.sent(h)).isEmpty();
       assertThat(SEEN).containsExactly("poll 1", "close 1, place null");
       full = false;

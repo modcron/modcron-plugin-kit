@@ -1127,9 +1127,11 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     String text =
         e instanceof ContextFull f
             ? contextFullText(f)
-            : "The server is busy ("
-                + Why.of(e)
-                + "): the trigger's place stays where it was, and the next poll tries again";
+            : "Polling "
+                + serviceName(host.config())
+                + " was refused room, so it keeps its place and tries again at the next poll ("
+                + Why.inBrackets(e)
+                + ")";
     host.log().warn(text);
     raise(host, text);
   }
