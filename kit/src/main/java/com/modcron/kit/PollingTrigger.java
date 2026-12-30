@@ -1018,17 +1018,13 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     // Never host.fail, on any server: Modcron starts a failed trigger again by itself, several
     // times, which would sign in again each time and end the alarm.
     gaveUp = true;
-    // The cause last: Modcron cuts a long alarm at its end, and what to do must stay readable.
-    String text =
-        "Polling has stopped: "
-            + refused
-            + " "
-            + signInsRefused
-            + " times. Sign the service in again, then reset the node. More tries could lock"
-            + " the account."
-            + why;
+    // Modcron cuts a long alarm at its end, so what to do stands before the cause.
+    String stopped = "Polling has stopped: " + refused + " " + signInsRefused + " times.";
+    String locks = " More tries could lock the account." + why;
+    String text = stopped + " Sign the service in again, then reset the node." + locks;
     host.log().error(text, null);
-    if (!hardFailed(host, text)) {
+    // A server that hard fails the node puts its own words first, which leaves less room for ours.
+    if (!hardFailed(host, "Sign the service in again first. " + stopped + locks)) {
       host.alarm(text);
     }
   }

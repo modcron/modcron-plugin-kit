@@ -134,7 +134,9 @@ class HardFailTest {
       assertThat(HARD_FAILED)
           .singleElement()
           .asString()
-          .startsWith("Polling has stopped: Feed refused the sign-in 5 times.");
+          .startsWith(
+              "Sign the service in again first. Polling has stopped: Feed refused the sign-in 5"
+                  + " times. More tries could lock the account. (");
       assertThat(standIn.asked()).hasSize(before + 5 * perPoll);
       assertThat(h.report().crashes()).isZero();
       // the server raises its own alarm: the kit leaves the earlier one as it was
