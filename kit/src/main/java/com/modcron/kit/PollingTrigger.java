@@ -363,6 +363,26 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   }
 
   /**
+   * The plugin's own sentence on what to do about a refused sign-in, where "Correct the password or
+   * key" would be wrong, such as "The service has no password: set one in Settings › Services.";
+   * null, the default: the kit's words. It takes their place in the alarm and the log of a trigger
+   * that writes {@link #signsInWith}; how often it is tried does not change. Keep it to about 60
+   * characters: Modcron cuts an alarm at 200, and the kit's ways out stand after it.
+   */
+  protected String refusedAdvice(TriggerHost<C> host, Throwable refusal) throws Exception {
+    return null;
+  }
+
+  /** The plugin's sentence, or null; a plugin that cannot say it now must not hide the refusal. */
+  private String advice(TriggerHost<C> host, Throwable refusal) {
+    try {
+      return signingInWith == null ? null : refusedAdvice(host, refusal);
+    } catch (Exception e) {
+      return null;
+    }
+  }
+
+  /**
    * One look at the service from a place: the new items and the place after them. Throw on any
    * failure ({@link CallFailed} from a {@link KitHttp} is told apart by kind). Use {@link
    * Poll#waits()} for every wait, and {@link Poll#checkNotStopped()} between long steps.
@@ -1228,6 +1248,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     if (refusedSince == null) {
       refusedSince = began;
     }
+    String advice = advice(host, e);
     String refused = service + " refused the sign-in";
     String why = " (" + Why.inBrackets(e) + ")";
     notBefore = null; // the service answered: what is waited for now is the next try
@@ -1242,6 +1263,8 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
                 + ". "
                 + (signingInWith == null
                     ? "The service may need signing in again."
+                    : advice != null
+                    ? advice
                     : name == null
                         ? "Sign the service in again in Settings › Services."
                         : "Correct the " + name + " in Settings › Services.")
@@ -1255,7 +1278,10 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     if (signInsRefused < GIVE_UP_AFTER || elapsed.compareTo(ReleasedSpan.of(every)) < 0) {
       Duration wait = ReleasedSpan.waitAfter(signInsRefused, elapsed, every);
       nextTry = wait.compareTo(every) > 0 ? began.plus(wait) : null;
-      refusedAlarm = refused + why + ": the service may need signing in again";
+      refusedAlarm =
+          advice == null
+              ? refused + why + ": the service may need signing in again"
+              : refused + ". " + advice + why;
       host.alarm(refusedAlarm);
       host.log()
           .warn(
@@ -1280,7 +1306,11 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
               + " "
               + signInsRefused
               + " times. "
-              + (name == null
+              + (advice != null
+                  ? advice
+                      + " The trigger then goes on by itself. If that is not the cause, reset the"
+                      + " node."
+                  : name == null
                   ? "Sign the service in again in Settings › Services; the trigger then goes on by"
                       + " itself."
                   : "Correct the "

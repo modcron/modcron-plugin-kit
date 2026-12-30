@@ -88,6 +88,20 @@ class SameCredentialsTest {
     }
   }
 
+  /** A service without a password, which most servers refuse and some take. */
+  @NodeType(id = "kit-feed-login-none", name = "Feed In", category = "triggers")
+  public static class NoPassword extends LoginIn {
+    @Override
+    protected String refusedAdvice(TriggerHost<Config> host, Throwable refusal) {
+      if (login.password().equals("broken")) {
+        throw new IllegalStateException("cannot say it");
+      }
+      return login.password().isEmpty()
+          ? "The service has no password: set one in Settings › Services."
+          : null;
+    }
+  }
+
   @BeforeEach
   void up() throws Exception {
     standIn = new StandIn();
@@ -410,6 +424,45 @@ class SameCredentialsTest {
       ticks(h, 1);
       assertThat(PollingTriggerTest.sent(h)).containsExactly("a");
       assertThat(h.alarm()).isNull();
+    }
+  }
+
+  /** The plugin's words take the place of the kit's; the tries stay the same. */
+  @Test
+  void aPluginSaysItselfWhatToDoAboutARefusedSignIn() {
+    String advice = "The service has no password: set one in Settings › Services.";
+    try (NodeHarness h = start(NoPassword.class)) {
+      int before = calls();
+      login = new Login("me", "");
+      ticks(h, 1);
+      assertThat(h.alarm().text()).startsWith("Feed refused the sign-in. " + advice + " (");
+      ticks(h, 29);
+      assertThat(calls() - before).isEqualTo(5);
+      assertThat(h.alarm().text())
+          .startsWith(
+              "Feed refused the sign-in 5 times. "
+                  + advice
+                  + " The trigger then goes on by itself. If that is not the cause, reset the"
+                  + " node. (");
+      login = new Login("me", "wrong");
+      ticks(h, 30);
+      assertThat(h.alarm().text())
+          .startsWith("Feed refused the sign-in 5 times. Correct the password or key in");
+      login = new Login("me", "broken");
+      ticks(h, 30);
+      assertThat(h.alarm().text())
+          .as("a plugin that cannot say it does not hide the refusal")
+          .startsWith("Feed refused the sign-in 5 times. Correct the password or key in");
+    }
+    try (NodeHarness h = start(NoPassword.class, 900)) {
+      login = new Login("me", "");
+      tick(h, 900);
+      assertThat(h.alarm().text())
+          .startsWith(
+              "The sign-in at Feed is still being refused; the trigger tries again every 15"
+                  + " minutes. "
+                  + advice
+                  + " (");
     }
   }
 
