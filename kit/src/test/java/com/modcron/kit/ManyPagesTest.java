@@ -34,6 +34,9 @@ class ManyPagesTest {
 
   static volatile boolean emptyMoves;
 
+  /** Pages that move the place and hold nothing, before each page with an item. */
+  static volatile int emptyBefore;
+
   /** Records in each item's payload. */
   static volatile int records;
 
@@ -88,12 +91,23 @@ class ManyPagesTest {
       if (empty) {
         return Page.more(List.of(), LongNode.valueOf(emptyMoves ? at + 1 : at));
       }
+      if (emptyBefore > 0) {
+        int each = emptyBefore + 1; // the place counts the pages
+        return (at + 1) % each != 0
+            ? Page.more(List.of(), LongNode.valueOf(at + 1))
+            : new Page(
+                List.of(item("i" + (at + 1) / each)),
+                LongNode.valueOf(at + 1),
+                at + 1 < (long) items * each);
+      }
       if (at >= items) {
         return Page.last(List.of(), null);
       }
-      var p = EngineCopiesTest.payload(records).put("id", "i" + (at + 1));
-      return new Page(
-          List.of(Page.Item.of("i" + (at + 1), p)), LongNode.valueOf(at + 1), at + 1 < items);
+      return new Page(List.of(item("i" + (at + 1))), LongNode.valueOf(at + 1), at + 1 < items);
+    }
+
+    private static Page.Item item(String id) {
+      return Page.Item.of(id, EngineCopiesTest.payload(records).put("id", id));
     }
   }
 
@@ -102,6 +116,7 @@ class ManyPagesTest {
     items = 0;
     empty = false;
     emptyMoves = false;
+    emptyBefore = 0;
     records = 0;
     holds = 0;
     beforePage = n -> {};
@@ -155,6 +170,17 @@ class ManyPagesTest {
         PollingTriggerTest.tick(h);
         assertThat(PAGES.get()).as("after the next tick").isEqualTo(200);
       }
+    }
+  }
+
+  /** The pages that bring a poll no further count in a row only: an item in between starts again. */
+  @Test
+  void anItemStartsTheCountOfPagesThatBringNoFurtherAgain() {
+    items = 3;
+    emptyBefore = PollingTrigger.MAX_PAGES - 1; // one more in a row would end the poll
+    try (NodeHarness h = start(harness())) {
+      assertThat(PollingTriggerTest.sent(h)).isEqualTo(ids(1, 3));
+      assertThat(PAGES.get()).as("in one poll").isEqualTo(3 * PollingTrigger.MAX_PAGES);
     }
   }
 
