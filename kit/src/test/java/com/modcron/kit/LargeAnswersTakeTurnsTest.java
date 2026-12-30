@@ -135,7 +135,11 @@ class LargeAnswersTakeTurnsTest {
                   + " ever give one node (the server's memory is 8.0 MB, and the server needs part"
                   + " of that itself). Ask for a smaller answer, or give the server more memory (with the image: MODCRON_HEAP; without it:"
                   + " -Xmx).")
-          .satisfies(e -> assertThat(NoRoom.never((Overloaded) e)).isEqualTo(tellsNever()));
+          .satisfies(e -> assertThat(NoRoom.never((Overloaded) e)).isEqualTo(tellsNever()))
+          .satisfies(
+              e ->
+                  assertThat(NoRoom.advice((Overloaded) e))
+                      .startsWith(tellsNever() ? "Ask for a smaller answer" : ""));
     }
     assertThat(room.most()).as("refused before it held more").isLessThan(5 * MB);
     assertThat(room.held()).isZero();

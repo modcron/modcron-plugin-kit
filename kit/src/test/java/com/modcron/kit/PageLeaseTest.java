@@ -33,6 +33,9 @@ class PageLeaseTest {
   /** Whether a lease refuses to grow. */
   static volatile boolean full;
 
+  /** The length of a text in each item. */
+  static volatile int textLength;
+
   /** Two pages of one item, each bringing a lease. */
   @NodeType(id = "kit-page-lease", name = "Page Lease", category = "triggers")
   public static class Leased extends PollingTrigger<Leased.Config> {
@@ -55,7 +58,8 @@ class PageLeaseTest {
         return Page.last(List.of(), null);
       }
       SEEN.add("poll " + (at + 1));
-      var p = EngineCopiesTest.payload(3).put("id", "i" + (at + 1));
+      var p =
+          EngineCopiesTest.payload(3).put("id", "i" + (at + 1)).put("text", "x".repeat(textLength));
       return new Page(List.of(Page.Item.of("i" + (at + 1), p)), LongNode.valueOf(at + 1), at < 1)
           .holding(new Noted(at + 1, poll.host()));
     }
@@ -105,6 +109,7 @@ class PageLeaseTest {
   void up() {
     SEEN.clear();
     full = false;
+    textLength = 0;
   }
 
   @AfterEach
@@ -135,8 +140,7 @@ class PageLeaseTest {
     full = true;
     try (NodeHarness h = start()) {
       String refused =
-          "Polling Leased was refused room, so it keeps its place and tries again at the next poll"
-              + " (No working memory now)";
+          "Polling Leased was refused room and tries again at the next poll. (No working memory now)";
       assertThat(h.alarm()).isNotNull();
       assertThat(h.alarm().text()).isEqualTo(refused);
       assertThat(h.log()).as("the same words").anyMatch(l -> l.contains(refused));
@@ -145,6 +149,22 @@ class PageLeaseTest {
       full = false;
       PollingTriggerTest.tick(h);
       assertThat(PollingTriggerTest.sent(h)).containsExactly("i1", "i2");
+    }
+  }
+
+  /** The page was read: it is the message made from it that is refused, and the alarm says so. */
+  @Test
+  void aMessageTheInboxesCanNeverTakeIsSaidAsThatAndNotAsAnAnswerThatDoesNotFit() {
+    textLength = 2 << 20;
+    try (NodeHarness h =
+        new PollingTriggerTest()
+            .start(
+                NodeHarness.of(Leased.class)
+                    .config(Map.of("pollSeconds", 60))
+                    .inboxBytes(1 << 20) // the least a harness takes
+                    .startingAt(Instant.parse("2026-12-30T00:00:00Z")))) {
+      assertThat(PollingTriggerTest.sent(h)).isEmpty();
+      assertThat(h.alarm().text()).startsWith("Ask Leased for less, or give the server more memory");
     }
   }
 }

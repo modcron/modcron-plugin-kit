@@ -336,12 +336,14 @@ final class AnswerMemory {
           continue;
         }
         if (waitedForAnother && !NoRoom.never(e)) {
-          throw new Overloaded(
+          throw NoRoom.refusal(
               "The answer from "
                   + service
                   + " waited for another large answer to be read, and there was still no working"
                   + " memory for it: "
-                  + e.getMessage());
+                  + NoRoom.fact(e),
+              NoRoom.advice(e),
+              false);
         }
         throw e;
       }
@@ -352,22 +354,23 @@ final class AnswerMemory {
   private Overloaded refused(Overloaded e) {
     long read = pieces.total();
     if (others > 0) {
-      return new Overloaded(
+      return NoRoom.refusal(
           "The answer from "
               + service
               + " does not fit in the working memory now: "
               + KitHttp.size(read)
               + " of it has been read, and other large answers that wait for their turn hold "
               + KitHttp.size(others)
-              + ". Try again when they have been read, or "
-              + MORE_MEMORY);
+              + ".",
+          "Try again when they have been read, or " + MORE_MEMORY,
+          false);
     }
     return NoRoom.never(e) ? neverFits(read, e) : e;
   }
 
   private Overloaded neverFits(long read, Overloaded cause) {
     Overloaded e =
-        NoRoom.neverOverloaded(
+        NoRoom.refusal(
             "The answer from "
                 + service
                 + " can never fit in this server's memory: "
@@ -375,8 +378,9 @@ final class AnswerMemory {
                 + " of it has been read, and reading it whole takes twice its size, more than this"
                 + " server can ever give one node (the server's memory is "
                 + KitHttp.size(heap)
-                + ", and the server needs part of that itself). Ask for a smaller answer, or "
-                + MORE_MEMORY);
+                + ", and the server needs part of that itself).",
+            "Ask for a smaller answer, or " + MORE_MEMORY,
+            true);
     if (cause != null) {
       e.initCause(cause);
     }

@@ -204,6 +204,9 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   private final CountDownLatch stopping = new CountDownLatch(1);
   private volatile Registration ticks;
   private volatile Thread polling;
+
+  /** The refusal of a message this trigger sent on, not yet told; else null. Guarded by pollLock. */
+  private Overloaded refusedMessage;
   private final ReentrantLock pollLock = new ReentrantLock();
 
   /**
@@ -688,7 +691,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       busy(host, e);
       throw new NodeError(
           e instanceof ContextFull f
-              ? contextFullText(f)
+              ? RefusalAlarm.of(serviceName(host.config()), f)
               : "The server has no room for this now: " + Why.of(e),
           e);
     } catch (TriggerDisabled | InterruptedException e) {
@@ -1058,6 +1061,9 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
             m = m.withAttachment(a);
           }
           host.emit(item.output(), m);
+        } catch (Overloaded e) {
+          refusedMessage = e;
+          throw e;
         } finally {
           if (alone != null) {
             alone.close();
@@ -1400,14 +1406,20 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   }
 
   private void busy(TriggerHost<C> host, Throwable e) {
+    String service = serviceName(host.config());
     String text =
-        e instanceof ContextFull f
-            ? contextFullText(f)
-            : "Polling "
-                + serviceName(host.config())
-                + " was refused room, so it keeps its place and tries again at the next poll ("
-                + Why.inBrackets(e)
-                + ")";
+        switch (e) {
+          case ContextFull f -> RefusalAlarm.of(service, f);
+          case Overloaded o -> RefusalAlarm.of(service, o, o == refusedMessage);
+          // a plugin's own trouble() may sort another failure as BUSY
+          default ->
+              "Polling "
+                  + service
+                  + " was refused room and tries again at the next poll. ("
+                  + Why.inBrackets(e)
+                  + ")";
+        };
+    refusedMessage = null;
     host.log().warn(text);
     raise(host, text);
   }
@@ -1418,13 +1430,6 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     } catch (TriggerDisabled stale) {
       // The listener was replaced meanwhile; the new one polls on.
     }
-  }
-
-  private static String contextFullText(ContextFull e) {
-    return "Context is full: the trigger's place could not be saved; it stays where it was, and"
-        + " the next poll tries again (items already sent are not sent again). Free room in the"
-        + " context or raise modcron.context.memory. "
-        + Why.of(e);
   }
 
   /**

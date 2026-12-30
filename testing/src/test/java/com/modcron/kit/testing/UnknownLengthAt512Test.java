@@ -43,6 +43,14 @@ class UnknownLengthAt512Test {
       } else if (r.exitCode() != 0) {
         assertThat(r.output()).as("a refusal in words").containsPattern("(?m)^(Words|Alarm): .+");
       }
+      if (how.equals("attach") && pollers == 1 && mb == 150) {
+        assertThat(r.output())
+            .as("the answer is read; the message with it is too large")
+            .contains("Alarm: Ask Large f1 for less, or give the server more memory");
+      }
+      if (pollers == 1 && mb > 220) {
+        assertThat(r.output()).as("what to do").contains("Alarm: Give the server more memory");
+      }
       if (how.equals("read") && pollers == 1 && mb > 220) {
         assertThat(r.output()).as("no wait can help").contains("can never fit in this server's memory");
       }

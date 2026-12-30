@@ -707,7 +707,7 @@ class PollingTriggerTest {
     feed.items.addAll(List.of("a", "b"));
     try (NodeHarness h = start(harness().contextBytes(1))) {
       assertThat(sent(h)).containsExactly("a", "b");
-      assertThat(h.alarm().text()).startsWith("Context is full: the trigger's place");
+      assertThat(h.alarm().text()).startsWith("Free room in the context or raise modcron.context.memory: the place");
       assertThat(h.context(Context.Level.NODE)).doesNotContainKey(PollingTrigger.PLACE_KEY);
       feed.items.add("c");
       tick(h);

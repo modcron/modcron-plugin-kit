@@ -17,11 +17,16 @@ final class NoRoom {
    * {@code Overloaded.never()}, or null on a server whose Node API does not have it: the kit is
    * compiled against an older one than most servers run.
    */
-  private static final Method NEVER = find();
+  private static final Method NEVER = find("never");
 
-  private static Method find() {
+  /** Likewise {@code Overloaded.fact()} and {@code advice()}, what happened and what to do. */
+  private static final Method FACT = find("fact");
+
+  private static final Method ADVICE = find("advice");
+
+  private static Method find(String name) {
     try {
-      return Overloaded.class.getMethod("never");
+      return Overloaded.class.getMethod(name);
     } catch (NoSuchMethodException older) {
       return null;
     }
@@ -48,14 +53,39 @@ final class NoRoom {
     }
   }
 
-  /** A refusal that no wait can mend, said as such to a server that can be told. */
-  static Overloaded neverOverloaded(String words) {
+  /** What a refusal says to do about it; empty when it says nothing, or the server cannot tell. */
+  static String advice(Overloaded e) {
+    String words = words(ADVICE, e);
+    return words == null ? "" : words;
+  }
+
+  /** What happened, without the advice; the whole message where the server cannot tell them apart. */
+  static String fact(Overloaded e) {
+    String words = words(FACT, e);
+    return words == null || words.isBlank() ? Why.of(e) : words;
+  }
+
+  private static String words(Method part, Overloaded e) {
+    try {
+      return part == null ? null : (String) part.invoke(e);
+    } catch (ReflectiveOperationException cannotSay) {
+      return null;
+    }
+  }
+
+  /**
+   * A refusal of the kit's own, its parts said to a server that can be told; its message is both.
+   *
+   * @param never whether no wait can mend it
+   */
+  static Overloaded refusal(String fact, String advice, boolean never) {
+    String message = advice.isEmpty() ? fact : fact + " " + advice;
     try {
       return Overloaded.class
           .getConstructor(String.class, String.class, String.class, boolean.class)
-          .newInstance(words, words, "", true);
+          .newInstance(message, fact, advice, never);
     } catch (ReflectiveOperationException older) {
-      return new Overloaded(words);
+      return new Overloaded(message);
     }
   }
 }

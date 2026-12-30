@@ -29,10 +29,10 @@ finds too slow. A GET is then tried again as after any lost connection; a call t
 and its error says so.
 
 **What it costs other nodes.** On a server with 512 MB, a node that asked every second for a JSON answer of 5 MB was
-compared with and without this change, in nine rounds of each, in turn. Beside one answer of 120 MB sent at 4 MB a
+compared with and without this change, in nine runs of each, in turn. Beside one answer of 120 MB sent at 4 MB a
 second it got 528 of 540 with the change and 525 without. Beside two it got 514 with it and 518 without, 55 and 56 of
-60 in the worst round. That small loss is accepted: both large answers arrived in every round (18 of 18, against 8 of
-18), and the server no longer ends with two answers of 200 to 300 MB.
+60 in the worst run. We accept that small loss: both large answers arrived in every run (18 of 18, against 8 of 18),
+and the server no longer ends with two answers of 200 to 300 MB.
 
 **The wait in line and a node's time limit.** The time a processing node stands in line counts towards its time limit
 for a message (10 minutes by default); a wait for the server's memory does not. `host.sleep` would not count either,
