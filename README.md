@@ -176,7 +176,7 @@ What the kit does for you:
 
 ## Build
 
-Needs Java 26 or newer and Maven: `mvn verify`. It compiles against the [Modcron Node API](https://github.com/modcron/modcron-node-api) (`com.modcron:modcron-node-api`; its [releases page](https://github.com/modcron/modcron-node-api/releases) has the jar and the `mvn install:install-file` command in its README). Its tests (and the `testing` module's) run on Modcron's engine and test harness (`modcron-node-testing`), which are not public yet, so the full `mvn verify` cannot be run from outside yet.
+Needs Java 26 or newer and Maven: `mvn verify`. (`mvn verify -Dkit.test.excluded=` runs the long tests with very large answers too.) It compiles against the [Modcron Node API](https://github.com/modcron/modcron-node-api) (`com.modcron:modcron-node-api`; its [releases page](https://github.com/modcron/modcron-node-api/releases) has the jar and the `mvn install:install-file` command in its README). Its tests (and the `testing` module's) run on Modcron's engine and test harness (`modcron-node-testing`), which are not public yet, so the full `mvn verify` cannot be run from outside yet.
 
 ## Licence
 

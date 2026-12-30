@@ -4,6 +4,7 @@ package com.modcron.kit.testing;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.modcron.kit.testing.FakeService.Answer;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -13,7 +14,11 @@ import org.junit.jupiter.params.provider.CsvSource;
  * refused in words, again at every poll, and the server does not run out of memory. Eight at once:
  * while one reads on, the others wait for their turn with what they have read so far in the heap.
  * 220 MB is the largest delivered alone.
+ *
+ * <p>About 12 minutes, so on request only: {@code mvn verify -Dkit.test.excluded=}. Its small twins
+ * in every run are {@link TwoLargeAnswersAt512Test} and {@link WaitingAnswersKeepTheirConnectionTest}.
  */
+@Tag("on-request")
 class UnknownLengthAt512Test {
   @ParameterizedTest
   @CsvSource({

@@ -33,7 +33,9 @@ import org.junit.jupiter.api.Timeout;
  * used to swap the one large reservation at every step, each growing while the other waited with all
  * it had read counted by nobody, until the server ran out of memory.
  */
-@Timeout(120) // a wait that does not end is a failure, not a hanging build
+// a wait that does not end is a failure, not a hanging build; on a thread of its own, as a loop that
+// waits for another thread cannot be interrupted
+@Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class LargeAnswersTakeTurnsTest {
   private static final long MB = 1024 * 1024;
 
@@ -532,6 +534,51 @@ class LargeAnswersTakeTurnsTest {
     assertThat(room.held()).isZero();
   }
 
+  /** It may fit later, so it is not said to be too large for good. */
+  @Test
+  void anAnswerThatDoesNotFitBesideTheWaitingOnesSaysThatItDoesNotNow() throws Exception {
+    Room room = new Room(MB);
+    room.heap(3 * MB);
+    Endless ahead = new Endless();
+    Semaphore pieces = new Semaphore((int) (MB / KitHttp.CHUNK));
+    Endless behind = new Endless(pieces, MB);
+    AnswerMemory first = memoryOf(room, ahead, Duration.ofMillis(50), Duration.ofDays(1));
+    AnswerMemory second = memoryOf(room, behind, Duration.ofSeconds(30), Duration.ZERO);
+    first.begin(KitHttp.CHUNK);
+    readTo(first, ahead, 2 * MB);
+    CompletableFuture<Void> given = new CompletableFuture<>();
+    Thread.ofVirtual()
+        .start(
+            () -> {
+              try {
+                second.begin(KitHttp.CHUNK);
+                given.complete(null);
+              } catch (Throwable e) {
+                given.completeExceptionally(e);
+              }
+            });
+    try {
+      room.awaitWaiting(1);
+      behind.reached.get(30, TimeUnit.SECONDS); // all but its last piece are told by then
+      assertThatThrownBy(first::join)
+          .isInstanceOf(Overloaded.class)
+          .hasMessageMatching( // the sizes are this test's own
+              "The answer from Ahead does not fit in the working memory now: 2\\.0 MB of it has been"
+                  + " read, and other large answers that wait for their turn hold [0-9.]+ [KM]B\\. Try"
+                  + " again when they have been read, or give the server more memory \\(with the image:"
+                  + " MODCRON_HEAP; without it: -Xmx\\)\\.")
+          .satisfies(e -> assertThat(NoRoom.never((Overloaded) e)).isFalse());
+    } finally { // else the next test would count the one that waits
+      room.heap(Long.MAX_VALUE);
+      first.lease[0].close();
+      pieces.release(1_000);
+      given.handle((ok, failed) -> null).get(40, TimeUnit.SECONDS);
+    }
+    given.get();
+    second.lease[0].close();
+    assertThat(room.held()).isZero();
+  }
+
   private static AnswerMemory memoryOf(
       Room room, ReadOn.Pieces pieces, Duration limit, Duration pace) {
     return new AnswerMemory(
@@ -556,6 +603,7 @@ class LargeAnswersTakeTurnsTest {
   private static final class Endless implements ReadOn.Pieces {
     final CompletableFuture<Void> reached = new CompletableFuture<>();
     private final Semaphore pieces;
+    private final long until;
     private volatile long total;
 
     Endless() {
@@ -564,7 +612,13 @@ class LargeAnswersTakeTurnsTest {
 
     /** Each piece takes a permit. */
     Endless(Semaphore pieces) {
+      this(pieces, ReadOn.MOST);
+    }
+
+    /** As above; {@code reached} is done once this many bytes are read. */
+    Endless(Semaphore pieces, long until) {
       this.pieces = pieces;
+      this.until = until;
     }
 
     @Override
@@ -577,7 +631,7 @@ class LargeAnswersTakeTurnsTest {
 
     @Override
     public long total() {
-      if (total >= ReadOn.MOST) {
+      if (total >= until) {
         reached.complete(null);
       }
       return total;
@@ -617,6 +671,7 @@ class LargeAnswersTakeTurnsTest {
    */
   static final class Room implements NodeMemory {
     private final long share;
+    private long heap = Long.MAX_VALUE;
     private long held;
     private long most;
     private int givenAlone;
@@ -636,6 +691,12 @@ class LargeAnswersTakeTurnsTest {
 
     synchronized long held() {
       return held;
+    }
+
+    /** Not even one alone is given more than this. */
+    synchronized void heap(long bytes) {
+      heap = bytes;
+      notifyAll();
     }
 
     /** The most held at once. */
@@ -689,7 +750,7 @@ class LargeAnswersTakeTurnsTest {
     }
 
     private synchronized boolean take(long mine, long bytes) {
-      if (held + bytes > share && held > mine) {
+      if (held + bytes > share && held > mine || held + bytes > heap) {
         return false;
       }
       held += bytes;
