@@ -491,11 +491,15 @@ class SameCredentialsTest {
       ticks(h, 60);
       assertThat(h.alarm().text()).startsWith("No usable answer from Feed since");
       down = false;
-      ticks(h, 16);
+      int before = calls();
+      for (int i = 0; i < 20 && calls() == before; i++) {
+        ticks(h, 1); // the outage's last wait is spread, so its end is not at a fixed tick
+      }
       assertThat(h.alarm().text())
           .as("the third refusal")
           .startsWith("Feed refused the sign-in: check the password or key in Settings › Services (");
       ticks(h, 24);
+      assertThat(calls() - before).as("the third, fourth and fifth").isEqualTo(3);
       assertThat(h.alarm().text()).startsWith("Feed refused the sign-in 5 times.");
     }
   }
