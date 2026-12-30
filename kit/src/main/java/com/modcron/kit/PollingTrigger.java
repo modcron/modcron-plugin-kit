@@ -1280,7 +1280,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       nextTry = wait.compareTo(every) > 0 ? began.plus(wait) : null;
       refusedAlarm =
           advice == null
-              ? refused + why + ": the service may need signing in again"
+              ? refused + ": the service may need signing in again" + why
               : refused + ". " + advice + why;
       host.alarm(refusedAlarm);
       host.log()

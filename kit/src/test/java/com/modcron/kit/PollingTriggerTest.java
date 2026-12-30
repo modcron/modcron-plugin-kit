@@ -222,7 +222,7 @@ class PollingTriggerTest {
       int before = standIn.asked().size();
       tick(h);
       assertThat(h.alarm().text())
-          .startsWith("Feed refused the sign-in (")
+          .startsWith("Feed refused the sign-in: the service may need signing in again (")
           .doesNotContain("Polling has stopped");
       int perPoll = standIn.asked().size() - before;
       for (int i = 0; i < 22; i++) {
@@ -257,7 +257,8 @@ class PollingTriggerTest {
       for (int i = 0; i < 21; i++) {
         tick(h);
       }
-      assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
+      assertThat(h.alarm().text())
+          .startsWith("Feed refused the sign-in: the service may need signing in again (");
       tick(h);
       assertGaveUp(h);
     }
@@ -276,7 +277,8 @@ class PollingTriggerTest {
       for (int i = 0; i < FOUR_REFUSED + TO_THE_FIFTH - 1; i++) {
         tick(h);
       }
-      assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
+      assertThat(h.alarm().text())
+          .startsWith("Feed refused the sign-in: the service may need signing in again (");
       tick(h);
       assertGaveUp(h);
     }
@@ -293,7 +295,8 @@ class PollingTriggerTest {
       for (int i = 0; i < FOUR_REFUSED + TO_THE_FIFTH - 1; i++) {
         tick(h);
       }
-      assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
+      assertThat(h.alarm().text())
+          .startsWith("Feed refused the sign-in: the service may need signing in again (");
       tick(h);
       assertGaveUp(h);
     }
@@ -318,7 +321,8 @@ class PollingTriggerTest {
       feed.trouble = a -> Reply.of(401, "who?");
       tick(h);
       if (again) {
-        assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
+        assertThat(h.alarm().text())
+            .startsWith("Feed refused the sign-in: the service may need signing in again (");
       } else {
         assertGaveUp(h);
       }

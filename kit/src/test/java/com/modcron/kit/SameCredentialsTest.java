@@ -376,7 +376,8 @@ class SameCredentialsTest {
       login = new Login("me", "renewed, refused too");
       ticks(h, 17);
       assertThat(calls() - before).as("the fifth came before the span was over").isEqualTo(5);
-      assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
+      assertThat(h.alarm().text())
+          .startsWith("Feed refused the sign-in: the service may need signing in again (");
       ticks(h, 10);
       assertThat(calls() - before).isEqualTo(6);
       assertThat(h.alarm().text()).startsWith("Feed refused the sign-in 6 times.");
@@ -491,7 +492,9 @@ class SameCredentialsTest {
       assertThat(h.alarm().text()).startsWith("No usable answer from Feed since");
       down = false;
       ticks(h, 16);
-      assertThat(h.alarm().text()).as("the third refusal").startsWith("Feed refused the sign-in (");
+      assertThat(h.alarm().text())
+          .as("the third refusal")
+          .startsWith("Feed refused the sign-in: the service may need signing in again (");
       ticks(h, 24);
       assertThat(h.alarm().text()).startsWith("Feed refused the sign-in 5 times.");
     }
@@ -512,7 +515,8 @@ class SameCredentialsTest {
       login = new Login("me", "renewed, refused too");
       ticks(h, 17);
       assertThat(calls() - before).isEqualTo(5);
-      assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
+      assertThat(h.alarm().text())
+          .startsWith("Feed refused the sign-in: the service may need signing in again (");
     }
   }
 
