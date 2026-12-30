@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.modcron.kit.Sleeper;
 import com.modcron.node.NodeType;
+import com.modcron.node.TriggerHost;
 import com.modcron.testing.NodeHarness;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -73,6 +74,23 @@ class PollerMatrixTest {
     protected Trouble trouble(Throwable e) {
       return Trouble.OUTAGE;
     }
+  }
+
+  /** A trigger that does not say what it signs in with: a corrected sign-in does not start it. */
+  @NodeType(id = "example-in-silent", name = "Example In", category = "triggers")
+  public static class Silent extends Example.TestIn {
+    @Override
+    protected Record signsInWith(TriggerHost<Config> host) {
+      return null;
+    }
+  }
+
+  @Test
+  void aTriggerThatDoesNotSayWhatItSignsInWithFailsUnlessItDoesNotSignIn() throws Exception {
+    assertThatThrownBy(() -> matrix(Silent.class).run())
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("write signsInWith, or say noSignIn()");
+    assertThat(matrix(Silent.class).noSignIn().run()).hasSize(14);
   }
 
   @Test

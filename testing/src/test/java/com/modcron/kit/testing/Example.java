@@ -59,6 +59,19 @@ final class Example {
       return "Example";
     }
 
+    /** What it signs in with: the account's access token. */
+    private record SignIn(String token) {}
+
+    @Override
+    protected Record signsInWith(TriggerHost<Config> host) throws Exception {
+      return new SignIn(host.accessToken(host.config().account()));
+    }
+
+    @Override
+    protected String credentialName(Config c) {
+      return null; // signed in again, not corrected
+    }
+
     @Override
     protected void started(TriggerHost<Config> host) {
       http =

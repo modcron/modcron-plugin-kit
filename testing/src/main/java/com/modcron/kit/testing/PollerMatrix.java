@@ -34,10 +34,13 @@ import java.util.function.Function;
  *   <li><b>Not signed in</b> (the server's {@code NeedsSigningIn}): enabled throughout, the service
  *       not called, an alarm that says so from the first poll on; after the sign-in, with no start
  *       by hand, the alarm over and the item sent.
- *   <li><b>Refused sign-in</b> (401): the alarm from the first poll on; after five
- *       polls the service is not asked again, with no crash and the alarm standing: hard failed
- *       where the server's {@code TriggerHost} has {@code hardFail}, enabled where it has not; after
- *       the node is started again, the alarm over, the item sent.
+ *   <li><b>Refused sign-in</b> (401): the alarm from the first poll on; after five polls the
+ *       service is not asked again, with no crash and the alarm standing, which says that the
+ *       trigger goes on by itself once the sign-in is corrected ({@code PollingTrigger.signsInWith}
+ *       is written). With an {@link #account}, whose token the row then changes, it must do so; else
+ *       the node is started again. The alarm is over and the item sent. For a trigger that does not
+ *       sign in, say {@link #noSignIn()}: it stops until it is started again (hard failed where the
+ *       server's {@code TriggerHost} has {@code hardFail}).
  *   <li><b>Disabled</b> while the item arrives: nothing sent; after the enable, the item.
  *   <li><b>First run in an outage</b>: alarm, no crash; afterwards it starts.
  *   <li><b>Upgrade</b>: a restart between two items (a server upgrade, a deploy) sends each once.
@@ -162,6 +165,7 @@ public final class PollerMatrix {
   private long answerCap = KitHttp.NO_ANSWER_CAP;
   private String output = "out";
   private boolean longPolls;
+  private boolean signsIn = true;
   private final List<Case> extra = new ArrayList<>();
 
   private PollerMatrix(Class<?> type) {
@@ -207,6 +211,12 @@ public final class PollerMatrix {
   /** The OAuth service the trigger signs in with: adds the token cases. */
   public PollerMatrix account(String serviceName) {
     this.account = serviceName;
+    return this;
+  }
+
+  /** The trigger does not sign in at its service, so {@code signsInWith} is not written. */
+  public PollerMatrix noSignIn() {
+    this.signsIn = false;
     return this;
   }
 
@@ -475,9 +485,14 @@ public final class PollerMatrix {
         NodeReport during = h.report();
         int sentDuring = sent(h).size();
         c.breakage().mend(fake, h, this);
+        boolean goesOn = standing.contains("goes on by itself");
         if (c.expect() == Expect.SIGN_IN) {
-          h.restart(); // it gave up: a person starts it again
-          Ticks.awaitQuiet();
+          if (goesOn && account != null) {
+            h.accessToken(account, "tok-corrected");
+          } else {
+            h.restart(); // it gave up: a person starts it again
+            Ticks.awaitQuiet();
+          }
         }
         for (int i = 0; i < 3; i++) {
           h.advance(PollingTrigger.MAX_OUTAGE_WAIT); // past any wait, and a crash's restart
@@ -487,9 +502,16 @@ public final class PollerMatrix {
         List<String> sent = sent(h);
         boolean alarmAfter = h.alarm() != null;
         String problem =
-            check(c.expect(), during, alarmDuring, sentDuring, after, alarmAfter, sent, id);
+            check(c.expect(), signsIn, during, alarmDuring, sentDuring, after, alarmAfter, sent, id);
         if (askedAgain) {
           problem = and(problem, "asked again after giving up");
+        }
+        if (c.expect() == Expect.SIGN_IN && signsIn && !goesOn) {
+          problem =
+              and(
+                  problem,
+                  "stops until it is started again: write signsInWith, or say noSignIn() if it does"
+                      + " not sign in");
         }
         if (called) {
           problem = and(problem, "called while not signed in");
@@ -581,6 +603,7 @@ public final class PollerMatrix {
 
   private static String check(
       Expect expect,
+      boolean signsIn,
       NodeReport during,
       boolean alarmDuring,
       int sentDuring,
@@ -592,7 +615,7 @@ public final class PollerMatrix {
     switch (expect) {
       case OUTAGE, FIRST_RUN_OUTAGE, SIGN_IN, NOT_SIGNED_IN, OPERATOR_MUST_CHANGE, STUCK -> {
         NodeStatus wanted =
-            expect == Expect.SIGN_IN && SERVER_HARD_FAILS
+            expect == Expect.SIGN_IN && !signsIn && SERVER_HARD_FAILS
                 ? NodeStatus.HARD_FAILED
                 : NodeStatus.ENABLED;
         if (during.status() != wanted) problems.add("not " + wanted + " during");

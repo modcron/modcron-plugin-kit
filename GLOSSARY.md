@@ -26,6 +26,9 @@ same scheme, host and port, a path under its path, no `..` or encoded slash, no 
 **Cannot be reached** — The outage in which no whole answer came: no connection, a dropped one, a time limit passed,
 TLS failed. Tried again at most every minute.
 
+**Credentials** — What a trigger signs in with, as a person sets it in the service: user name, password, key or token, with
+the address they are for. The kit keeps a salted fingerprint of them, in memory only. _Avoid_: login (for the settings).
+
 **Flow busy** — The engine refused a trigger's emit because the flow has no room for it (`Overloaded`). An inbound trigger
 tells its caller with 503 and `Retry-After` (or WebSocket 1013), the code `flow-busy`, naming no node.
 
@@ -59,11 +62,12 @@ a poll works; it never gives up. _Avoid_: downtime, error (for this kind).
 **Poll** — One look at a service for what is new, from the saved place; it reads page after
 page while there is more.
 
-**Refused sign-in** — The service answered 401 or refused the login.
-The alarm goes up at once. After 5 refused sign-ins the trigger stops polling, and its alarm stays: trying again can do
-harm, as an account can be locked after wrong logins. On a server of Node API 0.25 or newer the trigger is hard failed
-instead. An outage in between does not start the count again; a poll that
-works does, and so does an answer that an operator must change something. _Avoid_: auth error, unauthorised.
+**Refused sign-in** — The service answered 401 or refused the sign-in. The alarm goes up at once. After 5 refusals of
+the same credentials the trigger makes no more calls until they change, and its alarm stays: trying again can do harm,
+as an account can be locked after wrong logins. Changed credentials are tried by themselves and counted anew. A trigger
+that does not say what it signs in with stops polling instead, until it is started again; on a server of Node API 0.25
+or newer it is hard failed. An outage in between does not start the count again; a poll that works does, and so does an
+answer that an operator must change something. _Avoid_: auth error, unauthorised.
 
 **Safe to repeat** — Sending it twice has the effect of sending it once: GET, HEAD, PUT, DELETE and OPTIONS.
 
