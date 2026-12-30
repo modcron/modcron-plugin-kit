@@ -8,9 +8,11 @@ import com.modcron.kit.testing.FakeService.Answer;
 import com.modcron.kit.testing.FakeService.Seen;
 import com.modcron.node.Message;
 import com.modcron.node.NodeStatus;
+import com.modcron.node.TriggerHost;
 import com.modcron.testing.NodeHarness;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -30,7 +32,8 @@ import java.util.function.Function;
  *   <li><b>An operator must change something</b> (400, 403, an answer over the cap): the same, with
  *       an alarm that says so from the first poll on.
  *   <li><b>Refused sign-in</b> (401, needs signing in): the alarm from the first poll on; after five
- *       polls the service is not asked again, with no crash and the alarm standing; after
+ *       polls the service is not asked again, with no crash and the alarm standing: hard failed
+ *       where the server's {@code TriggerHost} has {@code hardFail}, enabled where it has not; after
  *       the node is started again, the alarm over, the item sent.
  *   <li><b>Disabled</b> while the item arrives: nothing sent; after the enable, the item.
  *   <li><b>First run in an outage</b>: alarm, no crash; afterwards it starts.
@@ -134,6 +137,14 @@ public final class PollerMatrix {
           problem == null ? "" : "  <-- " + problem);
     }
   }
+
+  /** By presence, as the trigger itself decides: the kit is built for an older Node API. */
+  private static final boolean SERVER_HARD_FAILS =
+      Arrays.stream(TriggerHost.class.getMethods())
+          .anyMatch(
+              m ->
+                  m.getName().equals("hardFail")
+                      && Arrays.equals(m.getParameterTypes(), new Class<?>[] {String.class}));
 
   private final Class<?> type;
   private Function<FakeService, NodeHarness.Builder> harness;
@@ -561,7 +572,11 @@ public final class PollerMatrix {
     List<String> problems = new ArrayList<>();
     switch (expect) {
       case OUTAGE, FIRST_RUN_OUTAGE, SIGN_IN, OPERATOR_MUST_CHANGE, STUCK -> {
-        if (during.status() != NodeStatus.ENABLED) problems.add("not enabled during");
+        NodeStatus wanted =
+            expect == Expect.SIGN_IN && SERVER_HARD_FAILS
+                ? NodeStatus.HARD_FAILED
+                : NodeStatus.ENABLED;
+        if (during.status() != wanted) problems.add("not " + wanted + " during");
         if (during.crashes() != 0) problems.add("crashed during");
         if (!alarmDuring) problems.add("no alarm during");
       }

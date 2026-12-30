@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.modcron.kit.StandIn.Reply;
 import com.modcron.node.Context;
 import com.modcron.node.NodeStatus;
+import com.modcron.node.TriggerHost;
 import com.modcron.testing.NodeHarness;
 import java.time.Duration;
 import java.time.Instant;
@@ -85,6 +86,30 @@ class PollingTriggerTest {
       } catch (InterruptedException e) {
         throw new AssertionError(e);
       }
+    }
+  }
+
+  /** Whether this run's server has the stop for good: then a give-up hard fails the node. */
+  static final boolean HARD_FAILS = PollingTrigger.hardFailIn(TriggerHost.class) != null;
+
+  /** It gave up on a refused sign-in: hard failed where the server can, else its own stop. */
+  static void assertGaveUp(NodeHarness h) {
+    assertThat(h.report().status())
+        .isEqualTo(HARD_FAILS ? NodeStatus.HARD_FAILED : NodeStatus.ENABLED);
+    assertThat(h.report().crashes()).isZero();
+    assertThat(h.alarm().text())
+        .contains(
+            HARD_FAILS
+                ? "Sign the service in again first. Polling has stopped: Feed refused"
+                : "Polling has stopped: Feed refused the sign-in 5 times.");
+  }
+
+  /** The kit's own stop on every server, as where the method is absent. */
+  @com.modcron.node.NodeType(id = "kit-feed-in-own-stop", name = "Feed In", category = "triggers")
+  public static class OwnStop extends Feed.In {
+    @Override
+    java.lang.invoke.MethodHandle hardFail() {
+      return null;
     }
   }
 
@@ -179,11 +204,7 @@ class PollingTriggerTest {
         tick(h); // far past every restart the engine would make after a crash
       }
       assertThat(standIn.asked()).hasSize(before + 5 * perPoll);
-      assertThat(h.report().status()).isEqualTo(NodeStatus.ENABLED);
-      assertThat(h.report().crashes()).isZero();
-      assertThat(h.alarm().text())
-          .startsWith("Polling has stopped: Feed refused the sign-in 5 times.")
-          .contains("then reset the node.");
+      assertGaveUp(h);
       feed.trouble = null;
       tick(h);
       assertThat(sent(h)).as("given up: a person starts it again").isEmpty();
@@ -210,7 +231,7 @@ class PollingTriggerTest {
       }
       assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
       tick(h);
-      assertThat(h.alarm().text()).startsWith("Polling has stopped: Feed refused the sign-in 5 times.");
+      assertGaveUp(h);
     }
   }
 
@@ -231,7 +252,7 @@ class PollingTriggerTest {
       }
       assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
       tick(h);
-      assertThat(h.alarm().text()).startsWith("Polling has stopped");
+      assertGaveUp(h);
     }
   }
 
@@ -250,7 +271,7 @@ class PollingTriggerTest {
       }
       assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
       tick(h);
-      assertThat(h.alarm().text()).startsWith("Polling has stopped");
+      assertGaveUp(h);
     }
   }
 
@@ -274,14 +295,23 @@ class PollingTriggerTest {
       tick(h);
       feed.trouble = a -> Reply.of(401, "who?");
       tick(h);
-      assertThat(h.alarm().text())
-          .startsWith(again ? "Feed refused the sign-in (" : "Polling has stopped");
+      if (again) {
+        assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
+      } else {
+        assertGaveUp(h);
+      }
     }
   }
 
   @Test
   void aPollByHandThatWorksStartsATriggerThatGaveUpAgain() throws Exception {
-    try (NodeHarness h = start(harness())) {
+    // a hard failed node takes no poll by hand: this is the way back from the kit's own stop
+    try (NodeHarness h =
+        start(
+            NodeHarness.of(OwnStop.class)
+                .config(Map.of("base", standIn.base(), "pollSeconds", 60, "account", "acc"))
+                .service("acc", new Feed.Account("me"))
+                .accessToken("acc", "tok-1"))) {
       feed.trouble = a -> Reply.of(401, "who?");
       for (int i = 0; i < 6; i++) {
         tick(h);

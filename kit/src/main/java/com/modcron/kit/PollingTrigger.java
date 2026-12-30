@@ -1022,9 +1022,9 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     String stopped = "Polling has stopped: " + refused + " " + signInsRefused + " times.";
     String locks = " More tries could lock the account." + why;
     String text = stopped + " Sign the service in again, then reset the node." + locks;
-    host.log().error(text, null);
     // A server that hard fails the node puts its own words first, which leaves less room for ours.
     if (!hardFailed(host, "Sign the service in again first. " + stopped + locks)) {
+      host.log().error(text, null); // a server that hard fails the node logs the words itself
       host.alarm(text);
     }
   }

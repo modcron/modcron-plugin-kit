@@ -139,6 +139,8 @@ class HardFailTest {
                   + " times. More tries could lock the account. (");
       assertThat(standIn.asked()).hasSize(before + 5 * perPoll);
       assertThat(h.report().crashes()).isZero();
+      // the server logs the words itself: the kit does not log them a second time
+      assertThat(h.log()).noneMatch(l -> l.contains("Polling has stopped"));
       // the server raises its own alarm: the kit leaves the earlier one as it was
       assertThat(h.alarm().text()).doesNotContain("Polling has stopped");
     }
@@ -164,6 +166,7 @@ class HardFailTest {
       assertThat(h.report().crashes()).isZero();
       assertThat(h.alarm().text())
           .startsWith("Polling has stopped: Feed refused the sign-in 5 times.");
+      assertThat(h.log()).filteredOn(l -> l.startsWith("Polling has stopped")).hasSize(1);
     }
   }
 }
