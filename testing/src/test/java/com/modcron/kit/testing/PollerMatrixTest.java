@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.modcron.kit.Sleeper;
+import com.modcron.kit.Tokens;
 import com.modcron.node.NodeType;
 import com.modcron.node.TriggerHost;
 import com.modcron.testing.NodeHarness;
@@ -74,6 +75,24 @@ class PollerMatrixTest {
     protected Trouble trouble(Throwable e) {
       return Trouble.OUTAGE;
     }
+  }
+
+  /** A trigger that keeps the first token it got, and says that it signs in with the current one. */
+  @NodeType(id = "example-in-holding", name = "Example In", category = "triggers")
+  public static class Holding extends Example.TestIn {
+    @Override
+    Tokens tokens(TriggerHost<Config> host) {
+      Tokens current = super.tokens(host);
+      String[] first = new String[1];
+      return () -> first[0] == null ? first[0] = current.token() : first[0];
+    }
+  }
+
+  @Test
+  void aTriggerThatKeepsTheOldTokenAfterTheCorrectionFails() {
+    assertThatThrownBy(() -> matrix(Holding.class).run())
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("signs in with the old token after the correction");
   }
 
   /** A trigger that does not say what it signs in with: a corrected sign-in does not start it. */

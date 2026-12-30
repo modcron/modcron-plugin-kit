@@ -37,8 +37,10 @@ import java.util.function.Function;
  *   <li><b>Refused sign-in</b> (401): the alarm from the first poll on; after five polls the
  *       service is not asked again, with no crash and the alarm standing, which says that the
  *       trigger goes on by itself once the sign-in is corrected ({@code PollingTrigger.signsInWith}
- *       is written). With an {@link #account}, whose token the row then changes, it must do so; else
- *       the node is started again. The alarm is over and the item sent. For a trigger that does not
+ *       is written). With an {@link #account}, whose token the row then changes, it must do so, and
+ *       not send the refused call again as it was (the old token). Without one the node is started
+ *       again, so a trigger that keeps an old password is <b>not</b> found here: test that yourself.
+ *       The alarm is over and the item sent. For a trigger that does not
  *       sign in, say {@link #noSignIn()}: it stops until it is started again (hard failed where the
  *       server's {@code TriggerHost} has {@code hardFail}).
  *   <li><b>Disabled</b> while the item arrives: nothing sent; after the enable, the item.
@@ -486,8 +488,10 @@ public final class PollerMatrix {
         int sentDuring = sent(h).size();
         c.breakage().mend(fake, h, this);
         boolean goesOn = standing.contains("goes on by itself");
+        List<FakeService.Seen> refused = fake.seen(pollMethod, pollPath);
+        boolean corrected = c.expect() == Expect.SIGN_IN && goesOn && account != null;
         if (c.expect() == Expect.SIGN_IN) {
-          if (goesOn && account != null) {
+          if (corrected) {
             h.accessToken(account, "tok-corrected");
           } else {
             h.restart(); // it gave up: a person starts it again
@@ -512,6 +516,9 @@ public final class PollerMatrix {
                   problem,
                   "stops until it is started again: write signsInWith, or say noSignIn() if it does"
                       + " not sign in");
+        }
+        if (corrected && sentAsBefore(refused, fake.seen(pollMethod, pollPath))) {
+          problem = and(problem, "signs in with the old token after the correction");
         }
         if (called) {
           problem = and(problem, "called while not signed in");
@@ -543,6 +550,18 @@ public final class PollerMatrix {
             problem);
       }
     }
+  }
+
+  /** Whether a call after the first {@code before} ones is the last of those again, unchanged. */
+  private static boolean sentAsBefore(
+      List<FakeService.Seen> before, List<FakeService.Seen> all) {
+    if (before.isEmpty()) {
+      return false;
+    }
+    FakeService.Seen last = before.getLast();
+    return all.stream()
+        .skip(before.size())
+        .anyMatch(s -> s.query().equals(last.query()) && s.headers().equals(last.headers()));
   }
 
   private int asked(FakeService fake) {

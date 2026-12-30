@@ -72,13 +72,17 @@ final class Example {
       return null; // signed in again, not corrected
     }
 
+    Tokens tokens(TriggerHost<Config> host) {
+      return Tokens.of(host, host.config().account());
+    }
+
     @Override
     protected void started(TriggerHost<Config> host) {
       http =
           KitHttp.of(host, host.config().base())
               .service("Example")
               .waits(waits())
-              .bearer(Tokens.of(host, host.config().account()))
+              .bearer(tokens(host))
               .build();
     }
 

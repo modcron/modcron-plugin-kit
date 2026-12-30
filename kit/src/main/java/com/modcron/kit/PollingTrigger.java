@@ -310,10 +310,15 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
    * while this stays the same, and goes on by itself once it differs. Null, the default: the
    * trigger does not sign in, or cannot tell; it then stops until it is started again.
    *
+   * <p><b>Return what the next poll signs in with.</b> A trigger that reads its service once, in
+   * {@link #started}, and keeps the settings or a client made with them must take over the changed
+   * ones before its next call. Else the change is seen here, and the old password goes out {@value
+   * #GIVE_UP_AFTER} times more.
+   *
    * <p>Asked at every tick before the poll. The kit keeps a salted fingerprint of it in memory and
    * nothing else. A trigger with a poller of its own that does the same must take the fingerprint
-   * <b>before</b> the poll too, never after a refusal: a password corrected while the poll was
-   * under way would be taken for the refused one, and never tried.
+   * <b>before</b> the poll too, not after a refusal: a password corrected while the poll was
+   * under way would be taken for the refused one, and not tried.
    */
   protected Record signsInWith(TriggerHost<C> host) throws Exception {
     return null;
@@ -829,7 +834,14 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
         || Arrays.equals(signingInWith, refusedWith)) {
       return false;
     }
-    host.log().info("The sign-in of " + serviceName(host.config()) + " was changed: trying it");
+    String name = credentialName(host.config());
+    host.log()
+        .info(
+            "The "
+                + (name == null ? "sign-in" : name)
+                + " of "
+                + serviceName(host.config())
+                + " was changed: trying again");
     gaveUp = false;
     signInsRefused = 0;
     return true;
