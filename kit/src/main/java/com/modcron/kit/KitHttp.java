@@ -79,7 +79,7 @@ import tools.jackson.databind.json.JsonMapper;
  *       Builder#beforeTry} runs its hook: a service's own rate limit takes its turn each time.
  *   <li><b>Simulated</b> ({@code host.simulating()}, the UI's preview), a call makes one try only
  *       and never waits, and its error says in words what a real run would have done ("… asked us
- *       to wait 30 s; a real run would wait and try again").
+ *       to wait 30 seconds; a real run would wait and try again").
  * </ul>
  *
  * <p><b>Shared clients.</b> Clients made with {@link #of} share one JDK client per trust (checking
@@ -1173,7 +1173,9 @@ public final class KitHttp implements AutoCloseable {
     if (s == 0 && !d.isZero()) {
       s = 1;
     }
-    return s < 120 ? s + " s" : Math.round(s / 60.0) + " min";
+    return s < 120
+        ? s + (s == 1 ? " second" : " seconds")
+        : Math.round(s / 60.0) + " minutes";
   }
 
   /** An answer that ended before the length it announced. */

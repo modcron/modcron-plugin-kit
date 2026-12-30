@@ -78,7 +78,7 @@ class BodyTimeTest {
               CallFailed.class,
               e -> {
                 assertThat(e.kind()).isEqualTo(CallFailed.Kind.NO_ANSWER);
-                assertThat(e.getMessage()).contains("no more of it came for 1 s");
+                assertThat(e.getMessage()).contains("no more of it came for 1 second");
               });
       assertThat((System.nanoTime() - t0) / 1_000_000).isBetween(900L, 5_000L);
     }

@@ -175,7 +175,7 @@ class KitHttpTest {
               CallFailed.class,
               e -> {
                 assertThat(e.kind()).isEqualTo(CallFailed.Kind.NO_ANSWER);
-                assertThat(e.getMessage()).startsWith("Example did not answer within 1 s");
+                assertThat(e.getMessage()).startsWith("Example did not answer within 1 second");
                 assertThat(e.mayHaveBeenCarriedOut()).isTrue();
               });
       assertThat(service.asked()).hasSize(1);
@@ -313,7 +313,7 @@ class KitHttpTest {
               e -> {
                 assertThat(e.kind()).isEqualTo(CallFailed.Kind.THROTTLED);
                 assertThat(e.retryAfter()).isEqualTo(Duration.ofSeconds(120));
-                assertThat(e.getMessage()).contains("asked us to wait 2 min");
+                assertThat(e.getMessage()).contains("asked us to wait 2 minutes");
               });
     }
     assertThat(waits).isEmpty();
@@ -511,8 +511,8 @@ class KitHttpTest {
     try (KitHttp http = client().simulating(true).build()) {
       assertThatThrownBy(() -> http.send(KitRequest.get("/x")))
           .hasMessage(
-              "Example is throttling calls (429 Too Many Requests) and asked us to wait 30 s; a"
-                  + " real run would wait and try again");
+              "Example is throttling calls (429 Too Many Requests) and asked us to wait 30"
+                  + " seconds; a real run would wait and try again");
       assertThatThrownBy(() -> http.send(KitRequest.get("/x")))
           .hasMessage("Example answered 503 Service Unavailable; a real run would try again");
       assertThatThrownBy(() -> http.send(KitRequest.post("/x")))
@@ -939,5 +939,20 @@ class KitHttpTest {
       assertThatThrownBy(() -> http.send(KitRequest.get("/x")))
           .hasMessageStartingWith("The MCP server 'x' is throttling calls");
     }
+  }
+
+  /** A length of time is said with its unit in full, one of it in the singular. */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+    "0, 0 seconds",
+    "1, 1 second",
+    "1000, 1 second",
+    "30000, 30 seconds",
+    "119000, 119 seconds",
+    "120000, 2 minutes",
+    "900000, 15 minutes"
+  })
+  void aLengthOfTimeIsSaidWithItsUnitInFull(long millis, String said) {
+    assertThat(KitHttp.words(Duration.ofMillis(millis))).isEqualTo(said);
   }
 }

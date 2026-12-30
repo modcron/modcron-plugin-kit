@@ -82,7 +82,7 @@ class RetryAfterFromAnswerTest {
               e -> {
                 assertThat(e.kind()).isEqualTo(CallFailed.Kind.THROTTLED);
                 assertThat(e.retryAfter()).isEqualTo(Duration.ofSeconds(300));
-                assertThat(e.getMessage()).contains("asked us to wait 5 min");
+                assertThat(e.getMessage()).contains("asked us to wait 5 minutes");
               });
     }
     assertThat(waits).isEmpty();

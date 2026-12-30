@@ -110,8 +110,8 @@ class WaitsTest {
     assertThat(gapsUntil(12))
         .containsExactly(2L, 4L, 8L, 16L, 32L, 64L, 128L, 256L, 512L, 750L, 750L);
     assertThat(h.log())
-        .anyMatch(l -> l.contains("(try 1, next in about 2 s)"))
-        .anyMatch(l -> l.contains("(try 7, next in about 2 min)"));
+        .anyMatch(l -> l.contains("(try 1, next in about 2 seconds)"))
+        .anyMatch(l -> l.contains("(try 7, next in about 2 minutes)"));
   }
 
   @Test

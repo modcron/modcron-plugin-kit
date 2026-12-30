@@ -100,7 +100,7 @@ class ErrorWordsTest {
     assertThat(lines)
         .anyMatch(
             l ->
-                l.startsWith("Example answered 503: Service Unavailable: restarting; waiting 1 s")
+                l.startsWith("Example answered 503: Service Unavailable: restarting; waiting 1 second")
                     && l.endsWith("(try 2 of 5)"));
   }
 
@@ -115,7 +115,7 @@ class ErrorWordsTest {
                 assertThat(e.getMessage())
                     .isEqualTo(
                         "Example answered 429: Too Many Requests: retry after 300; it asked us to"
-                            + " wait 5 min, longer than a call waits (60 s)");
+                            + " wait 5 minutes, longer than a call waits (60 seconds)");
                 assertThat(e.kind()).isEqualTo(CallFailed.Kind.THROTTLED);
                 assertThat(e.retryAfter()).isEqualTo(Duration.ofSeconds(300));
               });
@@ -125,7 +125,7 @@ class ErrorWordsTest {
       assertThatThrownBy(() -> http.send(KitRequest.get("/items")))
           .hasMessage(
               "Example answered 429: Too Many Requests: retry after 2 (still after 5 tries); it"
-                  + " asked us to wait 2 s");
+                  + " asked us to wait 2 seconds");
     }
   }
 
@@ -135,8 +135,8 @@ class ErrorWordsTest {
     try (KitHttp http = client().simulating(true).build()) {
       assertThatThrownBy(() -> http.send(KitRequest.post("/send")))
           .hasMessage(
-              "Example answered 429: Too Many Requests: retry after 30; it asked us to wait 30 s;"
-                  + " a real run would wait and try again");
+              "Example answered 429: Too Many Requests: retry after 30; it asked us to wait 30"
+                  + " seconds; a real run would wait and try again");
     }
   }
 

@@ -59,7 +59,7 @@ class RealHostWaitsTest {
       h.send("{}");
       assertThat(h.next("out").payload().path("n").asInt()).isEqualTo(1);
       assertThat(service.asked()).hasSize(2);
-      assertThat(h.log()).anyMatch(l -> l.contains("waiting 1 s, then trying again (try 2 of 5)"));
+      assertThat(h.log()).anyMatch(l -> l.contains("waiting 1 second, then trying again (try 2 of 5)"));
     }
   }
 
