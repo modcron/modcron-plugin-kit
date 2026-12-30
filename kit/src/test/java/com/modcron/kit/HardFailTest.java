@@ -41,10 +41,10 @@ class HardFailTest {
     PollingTriggerTest.await(PollingTrigger::noRoundUnderWay);
   }
 
-  /** A host that has the method but did not override its default, which is a crash. */
+  /** A host that has the method but did not override its default, which refuses. */
   public interface StopsByDefault extends TriggerHost<Feed.In.Config> {
     default void hardFail(String why) {
-      fail(new com.modcron.node.NodeError(why));
+      throw new UnsupportedOperationException("hardFail");
     }
   }
 
@@ -142,13 +142,9 @@ class HardFailTest {
     }
   }
 
-  /**
-   * Not wanted, and pinned so it is known: the kit goes by the method's presence, so a default that
-   * calls {@code fail} is a crash, which the engine answers with a restart and new sign-ins. A
-   * server has to override it.
-   */
+  /** A hand-written test host or a wrapper: the kit's own stop, as where the method is absent. */
   @Test
-  void aHostThatLeavesTheDefaultInPlaceGetsACrash() {
+  void aHostThatLeavesTheDefaultInPlaceGetsTheKitsOwnStop() {
     var b =
         NodeHarness.of(OnHostWithTheDefault.class)
             .config(java.util.Map.of("base", standIn.base(), "pollSeconds", 60, "account", "acc"))
@@ -156,10 +152,16 @@ class HardFailTest {
             .accessToken("acc", "tok-1");
     try (NodeHarness h = start(b)) {
       feed.trouble = a -> StandIn.Reply.of(401, "{\"error\":\"who?\"}");
-      for (int i = 0; i < 5; i++) {
+      int before = standIn.asked().size();
+      PollingTriggerTest.tick(h);
+      int perPoll = standIn.asked().size() - before;
+      for (int i = 0; i < 12; i++) {
         PollingTriggerTest.tick(h);
       }
-      PollingTriggerTest.await(() -> h.report().crashes() == 1);
+      assertThat(standIn.asked()).hasSize(before + 5 * perPoll);
+      assertThat(h.report().crashes()).isZero();
+      assertThat(h.alarm().text())
+          .startsWith("Polling has stopped: Feed refused the sign-in 5 times.");
     }
   }
 }

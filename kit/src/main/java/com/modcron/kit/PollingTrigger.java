@@ -1028,13 +1028,22 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
             + " the account."
             + why;
     host.log().error(text, null);
+    if (!hardFailed(host, text)) {
+      host.alarm(text);
+    }
+  }
+
+  /** Whether the server took the stop for good; it then raises its own alarm with these words. */
+  private boolean hardFailed(TriggerHost<C> host, String why) {
     MethodHandle hardFail = hardFail();
     if (hardFail == null) {
-      host.alarm(text);
-      return;
+      return false;
     }
     try {
-      hardFail.invoke(host, text); // the server raises its own alarm with these words
+      hardFail.invoke(host, why);
+      return true;
+    } catch (UnsupportedOperationException e) {
+      return false; // the Node API's default: this host has the method but does not do it
     } catch (RuntimeException | Error t) {
       throw t;
     } catch (Throwable t) {
