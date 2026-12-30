@@ -165,7 +165,8 @@ class HardFailTest {
       assertThat(standIn.asked()).hasSize(before + 5 * perPoll);
       assertThat(h.report().crashes()).isZero();
       assertThat(h.alarm().text())
-          .startsWith("Polling has stopped: Feed refused the sign-in 5 times.");
+          .startsWith("Polling has stopped: Feed refused the sign-in 5 times.")
+          .contains("Sign the service in again, then reset the node.");
       assertThat(h.log()).filteredOn(l -> l.startsWith("Polling has stopped")).hasSize(1);
     }
   }
