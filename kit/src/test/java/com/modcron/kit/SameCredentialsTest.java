@@ -466,6 +466,83 @@ class SameCredentialsTest {
     }
   }
 
+  /** The second try comes after one interval, so it is not held: the refusal itself shows it. */
+  @Test
+  void aPasswordChangedBeforeTheSecondTryIsCountedAnew() {
+    try (NodeHarness h = start(LoginIn.class)) {
+      int before = calls();
+      login = new Login("me", "wrong");
+      ticks(h, 1);
+      login = new Login("me", "wrong again");
+      ticks(h, 40);
+      assertThat(calls() - before).isEqualTo(1 + 5);
+      assertThat(h.alarm().text()).startsWith("Feed refused the sign-in 5 times.");
+    }
+  }
+
+  /** Five refusals and the span: an outage may use up the span with fewer of them. */
+  @Test
+  void aSpanUsedUpByAnOutageDoesNotStopTheTriggerBeforeTheFifthRefusal() {
+    try (NodeHarness h = start(LoginIn.class)) {
+      login = new Login("me", "wrong");
+      ticks(h, 2);
+      down = true;
+      ticks(h, 60);
+      assertThat(h.alarm().text()).startsWith("No usable answer from Feed since");
+      down = false;
+      ticks(h, 16);
+      assertThat(h.alarm().text()).as("the third refusal").startsWith("Feed refused the sign-in (");
+      ticks(h, 24);
+      assertThat(h.alarm().text()).startsWith("Feed refused the sign-in 5 times.");
+    }
+  }
+
+  /** A renewed token brings the fifth refusal early, so only the span holds the stop back. */
+  @Test
+  void theSpanIsCountedFromTheFirstRefusalAfterTheSignInLastWorked() {
+    try (NodeHarness h = start(SignedInAgain.class)) {
+      login = new Login("me", "wrong");
+      ticks(h, 1);
+      login = new Login("me", right);
+      ticks(h, 60);
+      assertThat(h.alarm()).isNull();
+      int before = calls();
+      login = new Login("me", "wrong");
+      ticks(h, 5);
+      login = new Login("me", "renewed, refused too");
+      ticks(h, 17);
+      assertThat(calls() - before).isEqualTo(5);
+      assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
+    }
+  }
+
+  /** A trigger with words of its own that does not say what it signs in with. */
+  @NodeType(id = "kit-feed-login-silent", name = "Feed In", category = "triggers")
+  public static class SilentWithAdvice extends LoginIn {
+    @Override
+    protected Record signsInWith(TriggerHost<Config> host) {
+      return null;
+    }
+
+    @Override
+    protected String refusedAdvice(TriggerHost<Config> host, Throwable refusal) {
+      return "Do this.";
+    }
+  }
+
+  @Test
+  void aPluginsWordsAreNotUsedForATriggerThatDoesNotSayWhatItSignsInWith() {
+    for (int seconds : new int[] {60, 900}) {
+      try (NodeHarness h = start(SilentWithAdvice.class, seconds)) {
+        login = new Login("me", "wrong");
+        tick(h, seconds);
+        assertThat(h.alarm().text()).contains("service may need signing in again");
+        assertThat(h.alarm().text()).doesNotContain("Do this.");
+      }
+      login = new Login("me", right);
+    }
+  }
+
   /** Lines of the log at warn or error. */
   static int loud(NodeHarness h) {
     return (int)
