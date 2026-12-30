@@ -41,6 +41,35 @@ class HardFailTest {
     PollingTriggerTest.await(PollingTrigger::noRoundUnderWay);
   }
 
+  /** A host that has the method but did not override its default, which is a crash. */
+  public interface StopsByDefault extends TriggerHost<Feed.In.Config> {
+    default void hardFail(String why) {
+      fail(new com.modcron.node.NodeError(why));
+    }
+  }
+
+  @com.modcron.node.NodeType(id = "kit-feed-in-default", name = "Feed In", category = "triggers")
+  public static class OnHostWithTheDefault extends Feed.In {
+    @Override
+    MethodHandle hardFail() {
+      return PollingTrigger.hardFailIn(StopsByDefault.class);
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public void start(TriggerHost<Config> host) throws Exception {
+      super.start(
+          (TriggerHost<Config>)
+              Proxy.newProxyInstance(
+                  HardFailTest.class.getClassLoader(),
+                  new Class<?>[] {StopsByDefault.class},
+                  (proxy, m, args) ->
+                      m.getName().equals("hardFail")
+                          ? InvocationHandler.invokeDefault(proxy, m, args)
+                          : m.invoke(host, args)));
+    }
+  }
+
   static final List<String> HARD_FAILED = new CopyOnWriteArrayList<>();
 
   @com.modcron.node.NodeType(id = "kit-feed-in-newer", name = "Feed In", category = "triggers")
@@ -110,6 +139,27 @@ class HardFailTest {
       assertThat(h.report().crashes()).isZero();
       // the server raises its own alarm: the kit leaves the earlier one as it was
       assertThat(h.alarm().text()).doesNotContain("Polling has stopped");
+    }
+  }
+
+  /**
+   * Not wanted, and pinned so it is known: the kit goes by the method's presence, so a default that
+   * calls {@code fail} is a crash, which the engine answers with a restart and new sign-ins. A
+   * server has to override it.
+   */
+  @Test
+  void aHostThatLeavesTheDefaultInPlaceGetsACrash() {
+    var b =
+        NodeHarness.of(OnHostWithTheDefault.class)
+            .config(java.util.Map.of("base", standIn.base(), "pollSeconds", 60, "account", "acc"))
+            .service("acc", new Feed.Account("me"))
+            .accessToken("acc", "tok-1");
+    try (NodeHarness h = start(b)) {
+      feed.trouble = a -> StandIn.Reply.of(401, "{\"error\":\"who?\"}");
+      for (int i = 0; i < 5; i++) {
+        PollingTriggerTest.tick(h);
+      }
+      PollingTriggerTest.await(() -> h.report().crashes() == 1);
     }
   }
 }
