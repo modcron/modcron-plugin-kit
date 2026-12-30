@@ -74,6 +74,16 @@ class PollingTriggerTest {
     await(() -> PollingTrigger.roundsEnded() > before && PollingTrigger.noRoundUnderWay());
   }
 
+  /** A hard failed node has no ticks left, so there is no round to wait for: only the clock. */
+  static void tickAfterGivingUp(NodeHarness h) {
+    if (!HARD_FAILS) {
+      tick(h);
+      return;
+    }
+    h.advance(EVERY);
+    await(PollingTrigger::noRoundUnderWay);
+  }
+
   static void await(BooleanSupplier done) {
     long end = System.nanoTime() + Duration.ofSeconds(10).toNanos();
     while (!done.getAsBoolean()) {
@@ -200,13 +210,16 @@ class PollingTriggerTest {
           .startsWith("Feed refused the sign-in (")
           .doesNotContain("Polling has stopped");
       int perPoll = standIn.asked().size() - before;
-      for (int i = 0; i < 40; i++) {
-        tick(h); // far past every restart the engine would make after a crash
+      for (int i = 0; i < 4; i++) {
+        tick(h);
+      }
+      for (int i = 0; i < 36; i++) {
+        tickAfterGivingUp(h); // far past every restart the engine would make after a crash
       }
       assertThat(standIn.asked()).hasSize(before + 5 * perPoll);
       assertGaveUp(h);
       feed.trouble = null;
-      tick(h);
+      tickAfterGivingUp(h);
       assertThat(sent(h)).as("given up: a person starts it again").isEmpty();
       long rounds = PollingTrigger.roundsEnded();
       h.restart();
