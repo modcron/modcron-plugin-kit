@@ -34,15 +34,16 @@ import java.util.function.Function;
  *   <li><b>Not signed in</b> (the server's {@code NeedsSigningIn}): enabled throughout, the service
  *       not called, an alarm that says so from the first poll on; after the sign-in, with no start
  *       by hand, the alarm over and the item sent.
- *   <li><b>Refused sign-in</b> (401): the alarm from the first poll on; after five polls the
- *       service is not asked again, with no crash and the alarm standing, which says that the
+ *   <li><b>Refused sign-in</b> (401): the alarm from the first poll on; after five polls, spread over
+ *       {@code PollingTrigger.givesUpAfter}, the service is not asked again, with no crash and the alarm standing, which says that the
  *       trigger goes on by itself once the sign-in is corrected ({@code PollingTrigger.signsInWith}
  *       is written). With an {@link #account}, whose token the row then changes, it must do so, and
  *       not send the refused call again as it was (the old token). Without one the node is started
  *       again, so a trigger that keeps an old password is <b>not</b> found here: test that yourself.
  *       The alarm is over and the item sent. For a trigger that does not
  *       sign in, say {@link #noSignIn()}: it stops until it is started again (hard failed where the
- *       server's {@code TriggerHost} has {@code hardFail}).
+ *       server's {@code TriggerHost} has {@code hardFail}). At an {@link #interval} of 150 s or more
+ *       it must not stop at all.
  *   <li><b>Disabled</b> while the item arrives: nothing sent; after the enable, the item.
  *   <li><b>First run in an outage</b>: alarm, no crash; afterwards it starts.
  *   <li><b>Upgrade</b>: a restart between two items (a server upgrade, a deploy) sends each once.
@@ -467,7 +468,9 @@ public final class PollerMatrix {
         boolean alarmDuring = false;
         boolean alarmFromTheFirst = false;
         int askedAtTheFirst = 0;
-        for (int i = 0; i < 7; i++) {
+        boolean noEnd = PollingTrigger.givesUpAfter(interval).isEmpty();
+        int ticks = c.expect() == Expect.SIGN_IN ? untilItGivesUp() : 7;
+        for (int i = 0; i < ticks; i++) {
           tick(h);
           alarmDuring |= h.alarm() != null;
           if (i == 0) {
@@ -480,8 +483,10 @@ public final class PollerMatrix {
         boolean askedAgain = false;
         if (c.expect() == Expect.SIGN_IN) {
           int asked = asked(fake);
-          tick(h);
-          tick(h);
+          for (int i = 0; i < 2; i++) {
+            h.advance(PollingTrigger.MAX_OUTAGE_WAIT); // past any wait between two tries
+            Ticks.awaitQuiet();
+          }
           askedAgain = asked(fake) > asked;
         }
         NodeReport during = h.report();
@@ -489,11 +494,11 @@ public final class PollerMatrix {
         c.breakage().mend(fake, h, this);
         boolean goesOn = standing.contains("goes on by itself");
         List<FakeService.Seen> refused = fake.seen(pollMethod, pollPath);
-        boolean corrected = c.expect() == Expect.SIGN_IN && goesOn && account != null;
+        boolean corrected = c.expect() == Expect.SIGN_IN && (goesOn || noEnd) && account != null;
         if (c.expect() == Expect.SIGN_IN) {
           if (corrected) {
             h.accessToken(account, "tok-corrected");
-          } else {
+          } else if (!noEnd) {
             h.restart(); // it gave up: a person starts it again
             Ticks.awaitQuiet();
           }
@@ -506,11 +511,14 @@ public final class PollerMatrix {
         List<String> sent = sent(h);
         boolean alarmAfter = h.alarm() != null;
         String problem =
-            check(c.expect(), signsIn, during, alarmDuring, sentDuring, after, alarmAfter, sent, id);
-        if (askedAgain) {
+            check(c.expect(), signsIn || noEnd, during, alarmDuring, sentDuring, after, alarmAfter, sent, id);
+        if (askedAgain && !noEnd) {
           problem = and(problem, "asked again after giving up");
         }
-        if (c.expect() == Expect.SIGN_IN && signsIn && !goesOn) {
+        if (c.expect() == Expect.SIGN_IN && noEnd && !askedAgain) {
+          problem = and(problem, "gave up, at an interval at which it must not");
+        }
+        if (c.expect() == Expect.SIGN_IN && signsIn && !noEnd && !goesOn) {
           problem =
               and(
                   problem,
@@ -562,6 +570,13 @@ public final class PollerMatrix {
     return all.stream()
         .skip(before.size())
         .anyMatch(s -> s.query().equals(last.query()) && s.headers().equals(last.headers()));
+  }
+
+  /** Ticks until a trigger whose sign-in is refused has given up: each of its waits ends at one. */
+  private int untilItGivesUp() {
+    return PollingTrigger.givesUpAfter(interval)
+        .map(span -> (int) span.dividedBy(interval) + PollingTrigger.GIVE_UP_AFTER)
+        .orElse(7);
   }
 
   private int asked(FakeService fake) {

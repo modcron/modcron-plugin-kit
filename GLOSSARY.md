@@ -63,8 +63,9 @@ a poll works; it never gives up. _Avoid_: downtime, error (for this kind).
 page while there is more.
 
 **Refused sign-in** — The service answered 401 or refused the sign-in. The alarm goes up at once. After 5 refusals of
-the same credentials the trigger makes no more calls until they change, and its alarm stays: trying again can do harm,
-as an account can be locked after wrong sign-ins. Changed credentials are tried by themselves and counted anew. A trigger
+the same credentials, spread over some minutes, the trigger makes no more calls until they change, and its alarm stays:
+trying again can do harm, as an account can be locked after wrong sign-ins. Changed credentials are tried by themselves
+and counted anew; a renewed access token gets one try. At an interval of 150 s or more the trigger does not give up. A trigger
 that does not say what it signs in with stops polling instead, until it is started again; on a server of Node API 0.25
 or newer it is hard failed. An outage in between does not start the count again; a poll that works does, and so does an
 answer that an operator must change something. _Avoid_: auth error, unauthorised.

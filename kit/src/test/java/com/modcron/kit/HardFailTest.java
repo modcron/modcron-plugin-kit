@@ -128,7 +128,7 @@ class HardFailTest {
       int before = standIn.asked().size();
       PollingTriggerTest.tick(h);
       int perPoll = standIn.asked().size() - before;
-      for (int i = 0; i < 12; i++) {
+      for (int i = 0; i < 30; i++) {
         PollingTriggerTest.tick(h);
       }
       assertThat(HARD_FAILED)
@@ -159,7 +159,7 @@ class HardFailTest {
       int before = standIn.asked().size();
       PollingTriggerTest.tick(h);
       int perPoll = standIn.asked().size() - before;
-      for (int i = 0; i < 12; i++) {
+      for (int i = 0; i < 30; i++) {
         PollingTriggerTest.tick(h);
       }
       assertThat(standIn.asked()).hasSize(before + 5 * perPoll);

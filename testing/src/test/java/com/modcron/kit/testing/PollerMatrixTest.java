@@ -4,8 +4,11 @@ package com.modcron.kit.testing;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.modcron.kit.CallFailed;
+import com.modcron.kit.Page;
 import com.modcron.kit.Sleeper;
 import com.modcron.kit.Tokens;
+import com.modcron.node.NeedsSigningIn;
 import com.modcron.node.NodeType;
 import com.modcron.node.TriggerHost;
 import com.modcron.testing.NodeHarness;
@@ -49,6 +52,12 @@ class PollerMatrixTest {
     assertThat(rows).hasSize(14);
   }
 
+  /** Where the released triggers did not give up on a refused sign-in, this one must not either. */
+  @Test
+  void aTriggerWithALongIntervalPassesEveryRow() throws Exception {
+    assertThat(matrix(Example.TestIn.class, 900).run()).hasSize(14);
+  }
+
   @Test
   void aLongPollingTriggerPassesEveryRowAndTheLoopsRows() throws Exception {
     List<PollerMatrix.Row> rows = matrix(Example.TestLongIn.class, 10).longPolls().run();
@@ -75,6 +84,32 @@ class PollerMatrixTest {
     protected Trouble trouble(Throwable e) {
       return Trouble.OUTAGE;
     }
+  }
+
+  /** A trigger that makes no more calls after five refusals, whatever its interval. */
+  @NodeType(id = "example-in-quitting", name = "Example In", category = "triggers")
+  public static class Quitting extends Example.TestIn {
+    private int refused;
+
+    @Override
+    protected Page poll(Poll<Config> poll) throws Exception {
+      if (refused == 5) {
+        throw new NeedsSigningIn("acc", "refused five times");
+      }
+      try {
+        return super.poll(poll);
+      } catch (CallFailed e) {
+        refused += e.kind() == CallFailed.Kind.SIGN_IN_REFUSED ? 1 : 0;
+        throw e;
+      }
+    }
+  }
+
+  @Test
+  void aTriggerWithALongIntervalThatGivesUpFails() {
+    assertThatThrownBy(() -> matrix(Quitting.class, 900).run())
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("gave up, at an interval at which it must not");
   }
 
   /** A trigger that keeps the first token it got, and says that it signs in with the current one. */

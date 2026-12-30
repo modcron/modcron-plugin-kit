@@ -38,9 +38,10 @@ class TwoTriggersOneServiceTest {
             .toSink(id, "out");
       }
       server.deploy();
-      await(() -> gaveUp(server) == 2);
       // each refused poll is two calls: the client asks once more, with a fresh token if there is one
-      assertThat(fake.seen()).as("five polls each").hasSize(2 * 5 * 2);
+      await(() -> fake.seen().size() >= 2 * 2 * 2);
+      Thread.sleep(3_000);
+      assertThat(fake.seen()).as("two tries each; the third is minutes away").hasSize(2 * 2 * 2);
       String item = feed.add();
       server.accessToken("acc", "right");
       assertThat(server.awaitArrived(2, Duration.ofSeconds(30))).isTrue();
@@ -49,12 +50,6 @@ class TwoTriggersOneServiceTest {
           .containsExactly(item, item);
       await(() -> server.engine().monitor().alarms().isEmpty());
     }
-  }
-
-  private static long gaveUp(SmallServer server) {
-    return server.engine().monitor().alarms().stream()
-        .filter(a -> a.text().startsWith("Example refused the sign-in 5 times."))
-        .count();
   }
 
   private static void await(BooleanSupplier done) throws InterruptedException {

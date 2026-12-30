@@ -74,6 +74,21 @@ class PollingTriggerTest {
     await(() -> PollingTrigger.roundsEnded() > before && PollingTrigger.noRoundUnderWay());
   }
 
+  /**
+   * At 60 s the tries with refused credentials come at the ticks 1, 2, 9, 16 and 23: after one
+   * interval, then every 410 s, each at the first tick from then on.
+   */
+  static final int FOUR_REFUSED = 16;
+
+  /** From the fourth try to the fifth. */
+  static final int TO_THE_FIFTH = 7;
+
+  static void ticks(NodeHarness h, int n) {
+    for (int i = 0; i < n; i++) {
+      tick(h);
+    }
+  }
+
   /** A hard failed node has no ticks left, so there is no round to wait for: only the clock. */
   static void tickAfterGivingUp(NodeHarness h) {
     if (!HARD_FAILS) {
@@ -210,7 +225,7 @@ class PollingTriggerTest {
           .startsWith("Feed refused the sign-in (")
           .doesNotContain("Polling has stopped");
       int perPoll = standIn.asked().size() - before;
-      for (int i = 0; i < 4; i++) {
+      for (int i = 0; i < 22; i++) {
         tick(h);
       }
       for (int i = 0; i < 36; i++) {
@@ -239,7 +254,7 @@ class PollingTriggerTest {
       feed.trouble = a -> outage.equals("dropped") ? Reply.dropped() : Reply.of(503, "down");
       tick(h);
       feed.trouble = a -> Reply.of(401, "who?");
-      for (int i = 0; i < 3; i++) {
+      for (int i = 0; i < 21; i++) {
         tick(h);
       }
       assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
@@ -254,13 +269,11 @@ class PollingTriggerTest {
   void aPollThatWorksOrARefusalOfWhatIsAskedStartsTheCountAgain(int between) {
     try (NodeHarness h = start(harness())) {
       feed.trouble = a -> Reply.of(401, "who?");
-      for (int i = 0; i < 4; i++) {
-        tick(h);
-      }
+      ticks(h, FOUR_REFUSED);
       feed.trouble = between == 200 ? null : a -> Reply.of(between, "no");
-      tick(h);
+      ticks(h, TO_THE_FIFTH);
       feed.trouble = a -> Reply.of(401, "who?");
-      for (int i = 0; i < 4; i++) {
+      for (int i = 0; i < FOUR_REFUSED + TO_THE_FIFTH - 1; i++) {
         tick(h);
       }
       assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
@@ -273,13 +286,11 @@ class PollingTriggerTest {
   void aServiceNotSetUpInBetweenStartsTheCountAgainAsItsSettingsHaveChanged() {
     try (NodeHarness h = start(harness())) {
       feed.trouble = a -> Reply.of(401, "who?");
-      for (int i = 0; i < 4; i++) {
-        tick(h);
-      }
+      ticks(h, FOUR_REFUSED);
       Feed.In.notSetUp = "Feed is not set up yet: the account 'My feed' needs its key.";
-      tick(h);
+      ticks(h, TO_THE_FIFTH);
       Feed.In.notSetUp = null;
-      for (int i = 0; i < 4; i++) {
+      for (int i = 0; i < FOUR_REFUSED + TO_THE_FIFTH - 1; i++) {
         tick(h);
       }
       assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
@@ -301,11 +312,9 @@ class PollingTriggerTest {
                 .service("acc", new Feed.Account("me"))
                 .accessToken("acc", "tok-1"))) {
       feed.trouble = a -> Reply.of(401, "who?");
-      for (int i = 0; i < 4; i++) {
-        tick(h);
-      }
+      ticks(h, FOUR_REFUSED);
       feed.trouble = a -> Reply.of(418, "teapot");
-      tick(h);
+      ticks(h, TO_THE_FIFTH);
       feed.trouble = a -> Reply.of(401, "who?");
       tick(h);
       if (again) {
@@ -326,9 +335,7 @@ class PollingTriggerTest {
                 .service("acc", new Feed.Account("me"))
                 .accessToken("acc", "tok-1"))) {
       feed.trouble = a -> Reply.of(401, "who?");
-      for (int i = 0; i < 6; i++) {
-        tick(h);
-      }
+      ticks(h, FOUR_REFUSED + TO_THE_FIFTH);
       assertThat(h.alarm().text()).contains("Polling has stopped");
       feed.trouble = null;
       h.trigger();
@@ -508,12 +515,9 @@ class PollingTriggerTest {
   void refusedSignInsCountOnAcrossATimeWithoutASignIn() {
     try (NodeHarness h = start(harness())) {
       feed.trouble = a -> Reply.of(401, "who?");
-      for (int i = 0; i < PollingTrigger.GIVE_UP_AFTER - 1; i++) {
-        tick(h);
-      }
+      ticks(h, FOUR_REFUSED);
       h.accessTokenNeedsSigningIn("acc");
-      tick(h);
-      tick(h);
+      ticks(h, TO_THE_FIFTH);
       assertThat(h.alarm().text()).startsWith("Feed is not signed in");
       h.accessToken("acc", "tok-2");
       tickAfterGivingUp(h); // the fifth refusal

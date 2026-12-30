@@ -23,6 +23,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -54,9 +55,9 @@ import tools.jackson.databind.node.ObjectNode;
  *       service cannot be reached, or answers "not now") the trigger raises the alarm and keeps
  *       trying, for ever; where <i>an operator must change something</i> (403, 404, a request the
  *       service refuses) it does the same, more slowly, with an alarm that says so; only a
- *       <i>refused sign-in</i> (401) is not tried for ever: after {@value #GIVE_UP_AFTER} times
- *       with the same credentials the trigger makes no more calls until they change ({@link
- *       #signsInWith}), and the alarm stays. A trigger that does not say what it signs in with
+ *       <i>refused sign-in</i> (401) is not tried for ever at an interval under 150 s: after {@value
+ *       #GIVE_UP_AFTER} times with the same credentials, spread over {@link #givesUpAfter}, the
+ *       trigger makes no more calls until they change ({@link #signsInWith}), and the alarm stays. A trigger that does not say what it signs in with
  *       stops polling until it is started again; on a server of Node API 0.25 or newer it is hard
  *       failed instead, at once. A service that is <i>not signed in</i>
  *       (the server's "needs signing in": never signed in, signed out, its token's renewal refused)
@@ -89,13 +90,23 @@ import tools.jackson.databind.node.ObjectNode;
  */
 public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>, Triggerable<C> {
   /**
-   * Refused sign-ins with the same credentials before the trigger makes no more calls with them,
-   * counted from the last poll that worked or
+   * Refused sign-ins with the same credentials before the trigger makes no more calls with them
+   * (one more where {@link #givesUpAfter} is not over by then), counted from the last poll that worked or
    * that got past the sign-in; an outage in between says nothing of it. It is the only trouble
    * that ends in giving up, because there trying again can do harm: an account can be locked after
-   * wrong logins.
+   * wrong sign-ins.
    */
   public static final int GIVE_UP_AFTER = 5;
+
+  /**
+   * How long at least a trigger with this interval goes on trying after its first refused sign-in
+   * before it gives up; empty: it does not give up, and tries at every interval (150 s or more).
+   */
+  public static Optional<Duration> givesUpAfter(Duration interval) {
+    return ReleasedSpan.ends(interval)
+        ? Optional.of(ReleasedSpan.of(interval))
+        : Optional.empty();
+  }
 
   /**
    * The longest wait between two polls while the service cannot be reached: short, because a try
@@ -150,7 +161,8 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     OUTAGE,
     /**
      * The sign-in was refused: alarm at once; after {@value #GIVE_UP_AFTER} with the same
-     * credentials, no more calls until they change ({@link #signsInWith}).
+     * credentials, spread over {@link #givesUpAfter}, no more calls until they change ({@link
+     * #signsInWith}).
      */
     SIGN_IN,
     /**
@@ -231,6 +243,21 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   private int operatorTries;
   private int signInsRefused;
 
+  /** The first refused sign-in of those counted; null: none. */
+  private Instant refusedSince;
+
+  /** After a refused sign-in: no try before this with the same credentials; null: the next tick. */
+  private Instant nextTry;
+
+  /** The alarm of the refused sign-in, to be raised again after another one took its place. */
+  private String refusedAlarm;
+
+  /** Refused, at an interval at which the trigger does not give up: the log has said so. */
+  private boolean refusedNoEnd;
+
+  /** Why there was nothing to sign in with when {@link #signsInWith} was asked last, or null. */
+  private NeedsSigningIn needsSigningIn;
+
   /** The log has said that the service is not signed in: further polls say it quietly. */
   private boolean saidNotSignedIn;
 
@@ -306,8 +333,9 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   /**
    * What a person changes to mend a refused sign-in: as a rule the whole service record, secrets
    * included ({@code host.service(name, type)}); for a service signed in with OAuth, a record of
-   * its access token. After {@value #GIVE_UP_AFTER} refused sign-ins the trigger makes no more calls
-   * while this stays the same, and goes on by itself once it differs. Null, the default: the
+   * its access token. While this stays the same after a refused sign-in, the trigger waits longer
+   * between its tries and then gives up ({@link #givesUpAfter}); once it differs, the next tick
+   * polls. Null, the default: the
    * trigger does not sign in, or cannot tell; it then stops until it is started again.
    *
    * <p><b>Return what the next poll signs in with.</b> A trigger that reads its service once, in
@@ -326,7 +354,9 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
 
   /**
    * What the alarm of a refused sign-in calls the thing to correct, such as "bot token"; null for a
-   * service that is signed in again rather than corrected (OAuth).
+   * service that is signed in again rather than corrected (OAuth). With null, a change of {@link
+   * #signsInWith} is taken for a renewed access token: it gets one try, and does not start the count
+   * anew.
    */
   protected String credentialName(C config) {
     return "password or key";
@@ -793,7 +823,8 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
         return false;
       }
       signingInWith = credentials(host); // before the poll: see signsInWith
-      if (gaveUp && !credentialsChanged(host)) {
+      boolean held = gaveUp || (nextTry != null && began.isBefore(nextTry));
+      if (held && !credentialsChanged(host)) {
         return false;
       }
       polling = Thread.currentThread();
@@ -819,32 +850,63 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
 
   /** The fingerprint of what the trigger would sign in with now; null if it does not say. */
   private byte[] credentials(TriggerHost<C> host) {
+    needsSigningIn = null;
     try {
       Record now = signsInWith(host);
       return now == null ? null : fingerprint.of(now);
+    } catch (NeedsSigningIn e) {
+      needsSigningIn = e;
+      return UNREADABLE;
     } catch (Exception e) {
-      return UNREADABLE; // the poll says it in the plugin's words; one that gave up waits
+      return UNREADABLE; // the poll says it in the plugin's words; one that waits goes on waiting
     }
   }
 
-  /** After giving up: whether there is something new to sign in with; the count then starts anew. */
+  /**
+   * After a refusal, before the next try is due or once given up: whether there is something new to
+   * sign in with. Changed settings count anew. An access token renews by itself, about every hour,
+   * so a new one gets one try and the count stays.
+   */
   private boolean credentialsChanged(TriggerHost<C> host) {
+    if (needsSigningIn != null) {
+      notSignedIn(host, needsSigningIn);
+      return false;
+    }
     if (signingInWith == null
         || signingInWith == UNREADABLE
         || Arrays.equals(signingInWith, refusedWith)) {
+      if (saidNotSignedIn && signingInWith != UNREADABLE) {
+        saidNotSignedIn = false;
+        host.alarm(refusedAlarm); // signed in as before, which was refused
+      }
       return false;
     }
+    String service = serviceName(host.config());
     String name = credentialName(host.config());
-    host.log()
-        .info(
-            "The "
-                + (name == null ? "sign-in" : name)
-                + " of "
-                + serviceName(host.config())
-                + " was changed: trying again");
-    gaveUp = false;
-    signInsRefused = 0;
+    if (name == null) {
+      host.log().debug("There is a new access token for " + service + ": trying it");
+      return true;
+    }
+    host.log().info("The " + name + " of " + service + " was changed: trying again");
+    forgetRefusals();
     return true;
+  }
+
+  private void forgetRefusals() {
+    signInsRefused = 0;
+    refusedSince = null;
+    nextTry = null;
+    refusedAlarm = null;
+    refusedNoEnd = false;
+    gaveUp = false;
+  }
+
+  /** The sign-in was taken, or it is not what is wrong any more. */
+  private void refusalsOver(TriggerHost<C> host) {
+    if (refusedNoEnd) {
+      host.log().info("The sign-in at " + serviceName(host.config()) + " is no longer refused");
+    }
+    forgetRefusals();
   }
 
   /** What a failed poll comes to: busy, stopped, or trouble counted towards giving up. */
@@ -1043,9 +1105,8 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     unreachableTries = 0;
     outageTries = 0;
     operatorTries = 0;
-    signInsRefused = 0;
+    refusalsOver(host);
     saidNotSignedIn = false;
-    gaveUp = false;
     if (notSetUpTries > 0) {
       host.statusText(null); // it works now
     }
@@ -1069,7 +1130,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     if (kind == Trouble.OPERATOR_MUST_CHANGE
         || kind == Trouble.STUCK
         || kind == Trouble.NOT_SET_UP) {
-      signInsRefused = 0; // the sign-in was taken, or the service's settings have changed
+      refusalsOver(host); // the sign-in was taken, or the service's settings have changed
     }
     if (kind != Trouble.NOT_SIGNED_IN) {
       saidNotSignedIn = false;
@@ -1078,7 +1139,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       case UNREACHABLE ->
           outage(host, every, began, e, kind, backoff(++unreachableTries, MAX_UNREACHABLE_WAIT));
       case OUTAGE -> outage(host, every, began, e, kind, backoff(++outageTries, MAX_OUTAGE_WAIT));
-      case SIGN_IN -> signIn(host, e);
+      case SIGN_IN -> signIn(host, every, began, e);
       case NOT_SIGNED_IN -> notSignedIn(host, e);
       case OPERATOR_MUST_CHANGE, STUCK -> operatorMustChange(host, every, began, e);
       case BUSY -> busy(host, e);
@@ -1149,35 +1210,72 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     saidNotSignedIn = true;
   }
 
-  private void signIn(TriggerHost<C> host, Throwable e) {
-    if (!Arrays.equals(signingInWith, refusedWith)) {
-      signInsRefused = 0; // the count is of these credentials
+  private void signIn(TriggerHost<C> host, Duration every, Instant began, Throwable e) {
+    String service = serviceName(host.config());
+    String name = credentialName(host.config());
+    if (gaveUp) {
+      // the one try with a new access token: a token renews by itself, so nothing new is said
+      refusedWith = signingInWith;
+      host.alarm(refusedAlarm); // an outage's alarm may stand since the last try
+      host.log().debug(service + " refused the new access token too: no more calls with it");
+      return;
+    }
+    if (name != null && !Arrays.equals(signingInWith, refusedWith)) {
+      forgetRefusals(); // the count is of these credentials; an access token changes by itself
     }
     refusedWith = signingInWith;
     signInsRefused++;
-    String refused = serviceName(host.config()) + " refused the sign-in";
+    if (refusedSince == null) {
+      refusedSince = began;
+    }
+    String refused = service + " refused the sign-in";
     String why = " (" + Why.inBrackets(e) + ")";
-    notBefore = null; // a sign-in can come through any time: poll at the normal interval
-    if (signInsRefused < GIVE_UP_AFTER) {
-      String alarm = refused + why + ": the service may need signing in again";
-      host.alarm(alarm);
-      host.log()
-          .warn(
-              alarm
-                  + " ("
-                  + signInsRefused
-                  + " of "
-                  + GIVE_UP_AFTER
-                  + " before the trigger stops polling)");
+    notBefore = null; // the service answered: what is waited for now is the next try
+    if (!ReleasedSpan.ends(every)) {
+      if (!refusedNoEnd) {
+        refusedNoEnd = true;
+        refusedAlarm =
+            "The sign-in at "
+                + service
+                + " is still being refused; the trigger tries again every "
+                + ReleasedSpan.words(every)
+                + ". "
+                + (signingInWith == null
+                    ? "The service may need signing in again."
+                    : name == null
+                        ? "Sign the service in again in Settings › Services."
+                        : "Correct the " + name + " in Settings › Services.")
+                + why;
+        host.log().warn(refusedAlarm); // once, not at every try
+      }
+      host.alarm(refusedAlarm);
       return;
     }
+    Duration elapsed = Duration.between(refusedSince, began);
+    if (signInsRefused < GIVE_UP_AFTER || elapsed.compareTo(ReleasedSpan.of(every)) < 0) {
+      Duration wait = ReleasedSpan.waitAfter(signInsRefused, elapsed, every);
+      nextTry = wait.compareTo(every) > 0 ? began.plus(wait) : null;
+      refusedAlarm = refused + why + ": the service may need signing in again";
+      host.alarm(refusedAlarm);
+      host.log()
+          .warn(
+              refusedAlarm
+                  + " (try "
+                  + signInsRefused
+                  + " of "
+                  + Math.max(GIVE_UP_AFTER, signInsRefused + 1)
+                  + " before the trigger stops polling, next in about "
+                  + KitHttp.words(wait)
+                  + ")");
+      return;
+    }
+    nextTry = null;
     if (signingInWith != null) {
       // Not hard failed: such a trigger gets no ticks, so it would not see the correction.
       gaveUp = true;
       // Short: Modcron cuts an alarm at 200 characters, and both ways out must stay readable. The
       // cause stands last; the log has it whole.
-      String name = credentialName(host.config());
-      String text =
+      refusedAlarm =
           refused
               + " "
               + signInsRefused
@@ -1190,8 +1288,8 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
                       + " in Settings › Services; the trigger then goes on by itself. If it is right,"
                       + " reset the node.")
               + why;
-      host.alarm(text);
-      host.log().error(text, null);
+      host.alarm(refusedAlarm);
+      host.log().error(refusedAlarm, null);
       return;
     }
     // Never host.fail, on any server: Modcron starts a failed trigger again by itself, several

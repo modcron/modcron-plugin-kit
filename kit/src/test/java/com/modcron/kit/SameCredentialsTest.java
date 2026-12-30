@@ -32,13 +32,22 @@ class SameCredentialsTest {
   /** What the service takes. */
   volatile String right = "right-password";
 
+  /** The server holds no sign-in for the service. */
+  static volatile boolean signedOut;
+
+  /** The service answers "not now" to all. */
+  volatile boolean down;
+
   /** Run by the service before it answers a refused call. */
   volatile Runnable whileRefusing = () -> {};
 
   @NodeType(id = "kit-feed-login", name = "Feed In", category = "triggers")
   public static class LoginIn extends Feed.In {
     @Override
-    protected Record signsInWith(TriggerHost<Config> host) {
+    protected Record signsInWith(TriggerHost<Config> host) throws Exception {
+      if (signedOut) {
+        throw new com.modcron.node.NeedsSigningIn("acc", "signed out");
+      }
       if (login == null) {
         throw new IllegalStateException("no such service");
       }
@@ -84,8 +93,12 @@ class SameCredentialsTest {
     standIn = new StandIn();
     feed = new Feed.Service();
     login = new Login("me", right);
+    signedOut = false;
     standIn.handler(
         a -> {
+          if (down) {
+            return Reply.of(503, "down");
+          }
           String wanted =
               "Basic "
                   + java.util.Base64.getEncoder()
@@ -106,10 +119,14 @@ class SameCredentialsTest {
   }
 
   NodeHarness start(Class<? extends Feed.In> type) {
+    return start(type, 60);
+  }
+
+  NodeHarness start(Class<? extends Feed.In> type, int pollSeconds) {
     return new PollingTriggerTest()
         .start(
             NodeHarness.of(type)
-                .config(Map.of("base", standIn.base(), "pollSeconds", 60, "account", "acc"))
+                .config(Map.of("base", standIn.base(), "pollSeconds", pollSeconds, "account", "acc"))
                 .service("acc", new Feed.Account("me"))
                 .startingAt(Instant.parse("2026-12-30T08:00:00Z")));
   }
@@ -150,14 +167,14 @@ class SameCredentialsTest {
   void aNewPasswordThatIsWrongTooGetsFiveTriesOfItsOwn() {
     try (NodeHarness h = start(LoginIn.class)) {
       login = new Login("me", "wrong");
-      ticks(h, 8);
+      ticks(h, 24);
       int before = calls();
       login = new Login("me", "wrong again");
-      ticks(h, 8);
+      ticks(h, 24);
       assertThat(calls() - before).isEqualTo(5);
       before = calls();
       login = new Login("you", "wrong again"); // another field of the service
-      ticks(h, 8);
+      ticks(h, 24);
       assertThat(calls() - before).isEqualTo(5);
     }
   }
@@ -167,10 +184,13 @@ class SameCredentialsTest {
     try (NodeHarness h = start(LoginIn.class)) {
       int before = calls();
       login = new Login("me", "wrong");
-      ticks(h, 3);
+      ticks(h, 4);
+      assertThat(calls() - before).as("the third try is minutes away").isEqualTo(2);
       login = new Login("me", "wrong again");
-      ticks(h, 20);
-      assertThat(calls() - before).isEqualTo(3 + 5);
+      ticks(h, 1);
+      assertThat(calls() - before).as("the new one at once").isEqualTo(3);
+      ticks(h, 30);
+      assertThat(calls() - before).isEqualTo(2 + 5);
     }
   }
 
@@ -180,7 +200,7 @@ class SameCredentialsTest {
     try (NodeHarness h = start(LoginIn.class)) {
       feed.items.add("a");
       login = new Login("me", "wrong");
-      ticks(h, 4);
+      ticks(h, 22);
       whileRefusing = () -> login = new Login("me", right);
       ticks(h, 1); // the fifth refusal
       assertThat(h.alarm().text()).startsWith("Feed refused the sign-in 5 times.");
@@ -194,13 +214,13 @@ class SameCredentialsTest {
   void aStartOfTheNodeTriesFiveTimesAgain() {
     try (NodeHarness h = start(LoginIn.class)) {
       login = new Login("me", "wrong");
-      ticks(h, 8);
+      ticks(h, 24);
       int before = calls();
       long rounds = PollingTrigger.roundsEnded();
       h.restart();
       PollingTriggerTest.await(
           () -> PollingTrigger.roundsEnded() > rounds && PollingTrigger.noRoundUnderWay());
-      ticks(h, 8);
+      ticks(h, 24);
       assertThat(calls() - before).isEqualTo(5);
       assertThat(h.alarm().text()).startsWith("Feed refused the sign-in 5 times.");
     }
@@ -212,7 +232,7 @@ class SameCredentialsTest {
     try (NodeHarness h = start(LoginIn.class)) {
       feed.items.add("a");
       login = new Login("me", "wrong");
-      ticks(h, 5);
+      ticks(h, 23);
       int before = calls();
       login = null;
       ticks(h, 3);
@@ -228,7 +248,7 @@ class SameCredentialsTest {
   void aServiceSignedInAgainIsNotSaidToHaveAPassword() {
     try (NodeHarness h = start(SignedInAgain.class)) {
       login = new Login("me", "wrong");
-      ticks(h, 5);
+      ticks(h, 23);
       assertThat(h.alarm().text())
           .startsWith(
               "Feed refused the sign-in 5 times. Sign the service in again in Settings › Services;"
@@ -240,7 +260,7 @@ class SameCredentialsTest {
   void neitherThePasswordNorItsFingerprintIsWrittenAnywhere() {
     try (NodeHarness h = start(LoginIn.class)) {
       login = new Login("me", "wrong-s3cret");
-      ticks(h, 7);
+      ticks(h, 24);
       List<String> written = new java.util.ArrayList<>(h.log());
       written.add(h.alarm().text());
       h.context(Context.Level.NODE).forEach((key, value) -> written.add(key + "=" + value));
@@ -250,5 +270,165 @@ class SameCredentialsTest {
           .as("no hash in hex or Base64")
           .noneMatch(l -> l.matches("(?s).*[0-9A-Za-z+/]{40,}.*"));
     }
+  }
+
+  /** No sooner over than in the released versions: 16 intervals and 331 s, here 1,291 s. */
+  @Test
+  void theFiveTriesAreSpreadOverTheReleasedSpan() {
+    try (NodeHarness h = start(LoginIn.class)) {
+      login = new Login("me", "wrong");
+      List<Integer> triedAt = new java.util.ArrayList<>();
+      for (int tick = 1; tick <= 60; tick++) {
+        int before = calls();
+        ticks(h, 1);
+        if (calls() > before) {
+          triedAt.add(tick);
+        }
+      }
+      assertThat(triedAt).containsExactly(1, 2, 9, 16, 23);
+    }
+  }
+
+  @Test
+  void aPasswordCorrectedBetweenTwoTriesIsTriedAtTheNextTick() {
+    try (NodeHarness h = start(LoginIn.class)) {
+      login = new Login("me", "wrong");
+      feed.items.add("a");
+      ticks(h, 4);
+      login = new Login("me", right);
+      ticks(h, 1);
+      assertThat(PollingTriggerTest.sent(h)).containsExactly("a");
+      assertThat(h.alarm()).isNull();
+    }
+  }
+
+  /** As in the released versions; the log says it once, not at every try. */
+  @Test
+  void atALongIntervalTheTriggerDoesNotGiveUp() {
+    try (NodeHarness h = start(LoginIn.class, 900)) {
+      login = new Login("me", "wrong");
+      int before = calls();
+      int said = loud(h);
+      for (int i = 0; i < 20; i++) {
+        tick(h, 900);
+      }
+      assertThat(calls() - before).isEqualTo(20);
+      assertThat(h.report().status()).isEqualTo(NodeStatus.ENABLED);
+      assertThat(h.alarm().text())
+          .startsWith(
+              "The sign-in at Feed is still being refused; the trigger tries again every 15"
+                  + " minutes. Correct the password or key in Settings › Services. (");
+      assertThat(loud(h) - said).as("one line for twenty tries").isEqualTo(1);
+      feed.items.add("a");
+      login = new Login("me", right);
+      tick(h, 900);
+      tick(h, 900);
+      assertThat(PollingTriggerTest.sent(h)).containsExactly("a");
+      assertThat(h.alarm()).isNull();
+      assertThat(h.log())
+          .filteredOn(l -> l.equals("The sign-in at Feed is no longer refused"))
+          .hasSize(1);
+    }
+  }
+
+  @Test
+  void aRenewedAccessTokenGetsOneTryAndNothingNewIsSaid() {
+    try (NodeHarness h = start(SignedInAgain.class)) {
+      login = new Login("me", "wrong");
+      ticks(h, 24);
+      String alarm = h.alarm().text();
+      int before = calls();
+      int said = loud(h);
+      login = new Login("me", "renewed, refused too");
+      ticks(h, 30);
+      assertThat(calls() - before).isEqualTo(1);
+      assertThat(h.alarm().text()).isEqualTo(alarm);
+      assertThat(loud(h)).isEqualTo(said);
+      feed.items.add("a");
+      login = new Login("me", right);
+      ticks(h, 1);
+      assertThat(PollingTriggerTest.sent(h)).containsExactly("a");
+      assertThat(h.alarm()).isNull();
+    }
+  }
+
+  /** Else a trigger whose token renews between its tries would never come to an end. */
+  @Test
+  void aRenewedAccessTokenDoesNotStartTheCountAnew() {
+    try (NodeHarness h = start(SignedInAgain.class)) {
+      int before = calls();
+      login = new Login("me", "wrong");
+      ticks(h, 5);
+      login = new Login("me", "renewed, refused too");
+      ticks(h, 17);
+      assertThat(calls() - before).as("the fifth came before the span was over").isEqualTo(5);
+      assertThat(h.alarm().text()).startsWith("Feed refused the sign-in (");
+      ticks(h, 10);
+      assertThat(calls() - before).isEqualTo(6);
+      assertThat(h.alarm().text()).startsWith("Feed refused the sign-in 6 times.");
+    }
+  }
+
+  @Test
+  void anOutageAtTheOneTryDoesNotEndTheStop() {
+    try (NodeHarness h = start(SignedInAgain.class)) {
+      login = new Login("me", "wrong");
+      ticks(h, 24);
+      String alarm = h.alarm().text();
+      login = new Login("me", "renewed, refused too");
+      down = true;
+      ticks(h, 1);
+      assertThat(h.alarm().text()).startsWith("No usable answer from Feed since");
+      down = false;
+      ticks(h, 2);
+      assertThat(h.alarm().text()).isEqualTo(alarm);
+      int before = calls();
+      ticks(h, 10);
+      assertThat(calls()).isEqualTo(before);
+    }
+  }
+
+  @Test
+  void aStoppedTriggerSaysThatTheServiceIsNotSignedInAndGoesOnAfterTheSignIn() {
+    try (NodeHarness h = start(SignedInAgain.class)) {
+      login = new Login("me", "wrong");
+      ticks(h, 24);
+      String alarm = h.alarm().text();
+      int before = calls();
+      signedOut = true;
+      ticks(h, 2);
+      assertThat(h.alarm().text()).startsWith("Feed is not signed in: open the service 'acc'");
+      signedOut = false;
+      ticks(h, 1);
+      assertThat(h.alarm().text()).as("the refused token is back").isEqualTo(alarm);
+      assertThat(calls()).isEqualTo(before);
+      signedOut = true;
+      ticks(h, 1);
+      signedOut = false;
+      login = new Login("me", right);
+      feed.items.add("a");
+      ticks(h, 1);
+      assertThat(PollingTriggerTest.sent(h)).containsExactly("a");
+      assertThat(h.alarm()).isNull();
+    }
+  }
+
+  /** Lines of the log at warn or error. */
+  static int loud(NodeHarness h) {
+    return (int)
+        h.logLines().stream()
+            .filter(
+                l ->
+                    l.level() == com.modcron.engine.LogLevel.WARN
+                        || l.level() == com.modcron.engine.LogLevel.ERROR)
+            .filter(l -> !l.text().startsWith("This node's alarm now says"))
+            .count();
+  }
+
+  static void tick(NodeHarness h, int seconds) {
+    long before = PollingTrigger.roundsEnded();
+    h.advance(java.time.Duration.ofSeconds(seconds));
+    PollingTriggerTest.await(
+        () -> PollingTrigger.roundsEnded() > before && PollingTrigger.noRoundUnderWay());
   }
 }

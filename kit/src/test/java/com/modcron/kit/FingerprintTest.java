@@ -2,6 +2,7 @@
 package com.modcron.kit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.HexFormat;
 import java.util.List;
@@ -37,5 +38,34 @@ class FingerprintTest {
             new Settings("ab", "c", 21, ONE));
     assertThat(all.stream().map(s -> HexFormat.of().formatHex(fingerprint.of(s))))
         .doesNotHaveDuplicates();
+  }
+
+  /** A secret file read again is a new array, and equal maps may list their entries otherwise. */
+  @Test
+  void theContentCountsNotTheObject() {
+    Map<String, String> one = new java.util.LinkedHashMap<>();
+    one.put("x", "1");
+    one.put("y", "2");
+    Map<String, String> other = new java.util.LinkedHashMap<>();
+    other.put("y", "2");
+    other.put("x", "1");
+    assertThat(fingerprint.of(with(new byte[] {1, 2})))
+        .isEqualTo(fingerprint.of(with(new byte[] {1, 2})))
+        .isNotEqualTo(fingerprint.of(with(new byte[] {1, 3})));
+    assertThat(fingerprint.of(with(new String[] {"a", "b"})))
+        .isEqualTo(fingerprint.of(with(new String[] {"a", "b"})))
+        .isNotEqualTo(fingerprint.of(with(new String[] {"ab"})));
+    assertThat(fingerprint.of(with(one))).isEqualTo(fingerprint.of(with(other)));
+  }
+
+  /** It would look changed at every reading, and the trigger would never give up. */
+  @Test
+  void whatHasNoWordsOfItsOwnCannotBeCompared() {
+    assertThatThrownBy(() -> fingerprint.of(with(new Object())))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  private static Settings with(Object more) {
+    return new Settings("ab", "c", 21, more);
   }
 }
