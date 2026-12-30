@@ -2,6 +2,7 @@
 package com.modcron.kit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.modcron.node.Context;
 import com.modcron.node.Field;
@@ -164,6 +165,20 @@ class EngineCopiesTest {
       assertThat(PollingTriggerTest.sent(h)).isEmpty();
       assertThat(h.context(Context.Level.NODE).get(PollingTrigger.PLACE_KEY)).isNull();
       assertThat(h.alarm()).as("busy").isNotNull();
+    } finally {
+      free = -1;
+    }
+  }
+
+  @Test
+  void aPollByHandWithoutRoomSaysTheServerHasNoRoomForItAndTheServersReason() {
+    records = 10_000;
+    long copies = PollingTrigger.engineCopies(payload(records));
+    free = copies / 2;
+    try (NodeHarness h = start(2 * copies)) {
+      assertThatThrownBy(h::trigger)
+          .hasMessageStartingWith("The server has no room for this now: ")
+          .hasMessageContaining("of working memory");
     } finally {
       free = -1;
     }

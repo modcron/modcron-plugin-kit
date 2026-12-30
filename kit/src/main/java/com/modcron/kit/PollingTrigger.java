@@ -576,7 +576,9 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     } catch (Overloaded | ContextFull e) {
       busy(host, e);
       throw new NodeError(
-          e instanceof ContextFull f ? contextFullText(f) : "The server is busy: " + Why.of(e),
+          e instanceof ContextFull f
+              ? contextFullText(f)
+              : "The server has no room for this now: " + Why.of(e),
           e);
     } catch (TriggerDisabled | InterruptedException e) {
       throw e;
