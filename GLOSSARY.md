@@ -11,7 +11,7 @@ limit); an answer has none by default: it is read as far as the server's working
 tree its JSON parses to. 50 MB for an answer asked for as an attachment (the attachment cap). A larger answer, or one
 the server has no room for, is an error in words, never an out-of-memory. _Avoid_: limit, max size.
 
-**Busy** — The server is short of room for a poll: no working memory, the flow backed up, or the context full. The
+**Busy** — The server is short of room for a poll: no working memory, the flow has no room, or the context full. The
 trigger raises its alarm, keeps its saved place and tries again next time, counting nothing towards failing.
 
 **Base address** — The address of a service's API, such as `https://api.example.com/v1`. Every call stays under it:
@@ -22,8 +22,8 @@ same scheme, host and port, a path under its path, no `..` or encoded slash, no 
 **Cannot be reached** — The outage in which no whole answer came: no connection, a dropped one, a time limit passed,
 TLS failed. Tried again at most every minute.
 
-**Flow busy** — The engine refused a trigger's emit because the flow is backed up (`Overloaded`). An inbound trigger
-tells its caller with 503 and `Retry-After` (or WebSocket 1013), code `flow-busy`, naming no node.
+**Flow busy** — The engine refused a trigger's emit because the flow has no room for it (`Overloaded`). An inbound trigger
+tells its caller with 503 and `Retry-After` (or WebSocket 1013), the code `flow-busy`, naming no node.
 
 **House rules** — The rules every Modcron plugin keeps for HTTP calls: no resend once sent, throttling, answer caps,
 paths under the base address, secrets blanked, waits a stop ends.

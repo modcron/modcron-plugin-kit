@@ -53,7 +53,7 @@ import tools.jackson.databind.node.ObjectNode;
  *       <i>refused sign-in</i> (401, or the server's "needs signing in") makes it give up: after
  *       {@value #GIVE_UP_AFTER} times it stops polling, and the alarm stays; on a server of Node
  *       API 0.25 or newer it is hard failed instead, at once. A <i>busy</i>
- *       server (no working memory, the flow backed up, the context full) raises the alarm and tries
+ *       server (no working memory, the flow has no room, the context full) raises the alarm and tries
  *       again next time, counting nothing. A service <i>not set up yet</i> (the poll throws {@link
  *       NotSetUp}) puts the node's own words in its status (no alarm), waits (at most {@link
  *       #MAX_NOT_SET_UP_WAIT}) and never gives up.
@@ -148,7 +148,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
      */
     @Deprecated
     STUCK,
-    /** The server is short of room (memory, a backed-up flow, full context): alarm, try again. */
+    /** The server is short of room (memory, a flow with no room, full context): alarm, try again. */
     BUSY,
     /** The service is not set up yet ({@link NotSetUp}): the node's status says so, wait, never fail. */
     NOT_SET_UP

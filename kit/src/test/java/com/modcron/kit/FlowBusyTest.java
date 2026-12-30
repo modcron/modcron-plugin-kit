@@ -41,8 +41,21 @@ class FlowBusyTest {
     busy.answer(log, e);
     assertThat(lines)
         .containsExactly(
-            "A message was refused, the flow is backed up: the inbox of 'Save' is closed",
-            "A message was refused, the flow is backed up: the inbox of 'Save' is closed (2 more"
+            "A message was refused: the inbox of 'Save' is closed",
+            "A message was refused: the inbox of 'Save' is closed (2 more"
                 + " refused since the last line)");
+  }
+
+  /** The line once blamed a backed-up flow for every refusal, also one for want of memory. */
+  @Test
+  void theLineGivesTheEnginesReasonAndNoOther() {
+    List<String> lines = new ArrayList<>();
+    new FlowBusy()
+        .note(
+            new KitHttpTest.Lines(lines),
+            new Overloaded("'In' asked for 12 MB of working memory; 'Zip' holds 10 MB"));
+    assertThat(lines)
+        .containsExactly(
+            "A message was refused: 'In' asked for 12 MB of working memory; 'Zip' holds 10 MB");
   }
 }

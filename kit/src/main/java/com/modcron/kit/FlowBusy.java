@@ -12,10 +12,10 @@ import java.util.function.LongSupplier;
 
 /**
  * What an inbound trigger (a webhook, a WebSocket) tells its caller when the engine refuses an emit
- * because the flow is backed up ({@link Overloaded}): over HTTP, 503 with {@code Retry-After: 5}
+ * because it has no room for it ({@link Overloaded}): over HTTP, 503 with {@code Retry-After: 5}
  * and the JSON error code {@code flow-busy}, so a caller can tell it from a stopped or disabled
  * trigger ("Unavailable"); over a WebSocket, a close with 1013 (try again later) or the same error
- * as a text frame. The caller is never told which node is backed up (the address may be public);
+ * as a text frame. The caller is never told which node has no room (the address may be public);
  * the node log is, at most once in ten seconds per node, with a count of the refusals in between.
  * The same answer HTTP In and WebSocket In give.
  *
@@ -79,7 +79,11 @@ public final class FlowBusy {
     return BODY;
   }
 
-  /** Writes the full reason as one warn line, unless one was written in the last ten seconds. */
+  /**
+   * Writes the full reason as one warn line, unless one was written in the last ten seconds. Only
+   * the engine's words say why: it refuses for a full or closed inbox, for want of working memory,
+   * and for a message that can never fit, and one line here stands for all of them.
+   */
   public void note(Logger log, Overloaded e) {
     String line;
     synchronized (this) {
@@ -89,7 +93,7 @@ public final class FlowBusy {
         return;
       }
       line =
-          "A message was refused, the flow is backed up: "
+          "A message was refused: "
               + Why.of(e)
               + (unlogged == 0 ? "" : " (" + unlogged + " more refused since the last line)");
       logged = true;
