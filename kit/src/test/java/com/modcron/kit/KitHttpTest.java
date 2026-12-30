@@ -975,6 +975,16 @@ class KitHttpTest {
     }
   }
 
+  /** Fixed words: other tests take their expected ones from the method itself. */
+  @Test
+  void aSizeIsSaidOnceWithItsUnit() {
+    assertThat(KitHttp.size(1)).isEqualTo("1 byte");
+    assertThat(KitHttp.size(812)).isEqualTo("812 bytes");
+    assertThat(KitHttp.size(1024)).isEqualTo("1.0 KB");
+    assertThat(KitHttp.size(12 * 1024 * 1024)).isEqualTo("12.0 MB");
+    assertThat(KitHttp.size(1536L * 1024 * 1024)).isEqualTo("1.5 GB");
+  }
+
   /** A length of time is said with its unit in full, one of it in the singular. */
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.CsvSource({
