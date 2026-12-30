@@ -31,6 +31,7 @@ class KnownLengthReadTest {
                       5L * 1024 * 1024,
                       50L * 1024 * 1024,
                       null,
+                      new long[1],
                       null,
                       true,
                       200,
@@ -51,7 +52,7 @@ class KnownLengthReadTest {
         KitHttp http = client(service).build()) {
       byte[] got =
           http.read(
-              new ByteArrayInputStream(sent), sent.length, 1L << 20, null, null, false, 200,
+              new ByteArrayInputStream(sent), sent.length, 1L << 20, null, new long[1], null, false, 200,
               Duration.ofSeconds(5), true);
       assertThat(got).isEqualTo(sent);
     }

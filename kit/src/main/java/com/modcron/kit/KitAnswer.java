@@ -99,14 +99,15 @@ public final class KitAnswer implements AutoCloseable {
       if (tree.isEmpty()) {
         throw notJson();
       }
+      long more = tree.get().ownCopy();
       try {
-        lease.grow(tree.get().ownCopy());
+        lease.grow(more);
       } catch (com.modcron.node.Overloaded e) {
         if (sent == null) {
           throw e;
         }
         throw CallFailed.sentButUnread(
-            CallFailed.Kind.TOO_LARGE, sent, "no working memory to read it now: " + e.getMessage(), status, null);
+            CallFailed.Kind.TOO_LARGE, sent, NoRoom.toRead(e, lease.bytes() + more), status, e);
       }
       parsed = true;
     }

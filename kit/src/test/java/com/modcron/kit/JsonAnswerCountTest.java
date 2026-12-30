@@ -149,7 +149,7 @@ class JsonAnswerCountTest {
 
   /**
    * No room for the tree: the server's refusal as it is, or, for an answer to a call that may have
-   * been carried out, said so in the kit's words with the server's after them.
+   * been carried out, the kit's words alone: the server's advise trying again.
    */
   @Test
   void noRoomForTheTreeIsTheServersRefusalInWords() throws Exception {
@@ -183,7 +183,50 @@ class JsonAnswerCountTest {
       assertThatThrownBy(a::json)
           .isInstanceOfSatisfying(
               CallFailed.class, x -> assertThat(x.kind()).isEqualTo(CallFailed.Kind.TOO_LARGE))
-          .hasMessageContaining("can ever give one node");
+          .hasCauseInstanceOf(Overloaded.class)
+          .hasMessage(
+              CallFailed.sentWords(
+                  "the POST to /x", "the server had no working memory free to read it"));
+    }
+  }
+
+  /** No room ever: the size said is the answer's and its tree's together, as one node holds both. */
+  @Test
+  void noRoomEverForTheTreeNamesTheSizeAskedFor() throws Exception {
+    org.junit.jupiter.api.Assumptions.assumeTrue(
+        java.util.Arrays.stream(Overloaded.class.getMethods())
+            .anyMatch(m -> m.getName().equals("never")),
+        "this Node API does not tell never from not now");
+    byte[] body = "[{\"a\":1},{\"a\":2}]".getBytes(StandardCharsets.UTF_8);
+    long[] more = new long[1];
+    MemoryLease full =
+        new MemoryLease() {
+          @Override
+          public long bytes() {
+            return 5L << 20;
+          }
+
+          @Override
+          public void grow(long bytes) {
+            more[0] = bytes;
+            throw new SentButUnreadTest.Refused(true);
+          }
+
+          @Override
+          public com.modcron.node.Attachment attachment(String n, String t, byte[] b) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public void close() {}
+        };
+    try (KitAnswer a = answer(body, full, "the POST to /x")) {
+      assertThatThrownBy(a::json)
+          .isInstanceOfSatisfying(
+              CallFailed.class,
+              e ->
+                  assertThat(e.getMessage())
+                      .contains("asked for " + KitHttp.size((5L << 20) + more[0]) + " of "));
     }
   }
 }

@@ -515,6 +515,7 @@ public final class KitHttp implements AutoCloseable {
         throw httpError(s, r, status, retryAfter, answer, page, attempt);
       }
       MemoryLease[] lease = new MemoryLease[1];
+      long[] asked = new long[1]; // what the last ask for working memory came to
       String sent = "The request to " + service;
       try (InputStream in = new IdleBody(response.body(), limit)) {
         // a HEAD answer says the length its GET would have, and has no body; neither has a 204 or a 304
@@ -523,8 +524,9 @@ public final class KitHttp implements AutoCloseable {
           throw tooLarge(s, cap, r.attachment, status);
         }
         boolean wait = !(holding || r.holding);
+        asked[0] = MemoryEstimate.bytes(length >= 0 ? length : CHUNK);
         lease[0] = first(length, limit, wait);
-        byte[] body = read(in, length, cap, lease, s, r.attachment, status, limit, wait);
+        byte[] body = read(in, length, cap, lease, asked, s, r.attachment, status, limit, wait);
         KitAnswer a = new KitAnswer(status, h, body, lease[0], service, safe ? null : sent);
         lease[0] = null;
         return a;
@@ -552,14 +554,16 @@ public final class KitHttp implements AutoCloseable {
         }
         // sent, and no working memory to read the answer: not "busy, try later" (that would send
         // it again), but that it may have been carried out
-        throw failed(
-            s,
+        // The refusal is kept as the cause, unlike an I/O failure's: a plugin tells this case by its
+        // type, not by these words, and the server's words hold no address.
+        throw new CallFailed(
             CallFailed.Kind.TOO_LARGE,
-            CallFailed.sentWords(sent, "no working memory to read it now: " + e.getMessage()),
+            s.scrub(CallFailed.sentWords(sent, NoRoom.toRead(e, asked[0]))),
             status,
             null,
             true,
-            "");
+            "",
+            e);
       } catch (IOException e) {
         String what =
             e instanceof HttpTimeoutException
@@ -844,6 +848,7 @@ public final class KitHttp implements AutoCloseable {
       long length,
       long cap,
       MemoryLease[] lease,
+      long[] asked,
       Secrets s,
       boolean attachment,
       int status,
@@ -873,7 +878,7 @@ public final class KitHttp implements AutoCloseable {
         throw tooLarge(s, cap, attachment, status);
       }
       if (!chunks.isEmpty()) {
-        alone = fit(lease, alone, chunk.length, total, false, cap, limit, wait);
+        alone = fit(lease, asked, alone, chunk.length, total, false, cap, limit, wait);
       }
       chunks.add(chunk);
       if (chunk.length < CHUNK) {
@@ -884,7 +889,7 @@ public final class KitHttp implements AutoCloseable {
       return chunks.getFirst(); // already the whole answer
     }
     // The whole answer in one array, beside the chunks until they are dropped.
-    fit(lease, alone, total, total, true, cap, limit, wait);
+    fit(lease, asked, alone, total, total, true, cap, limit, wait);
     byte[] data = new byte[(int) total];
     int at = 0;
     for (byte[] c : chunks) {
@@ -922,10 +927,12 @@ public final class KitHttp implements AutoCloseable {
    * Before any reservation is taken alone ({@code alone} &lt; 0) the lease grows; when the share
    * refuses, or later when the answer outgrows the reservation, the lease is given back and twice
    * {@code total} and a step (the join: exactly twice it) is taken alone, waiting for it. Returns
-   * what the reservation alone covers, or -1 while there is none.
+   * what the reservation alone covers, or -1 while there is none; {@code asked[0]} is what the last
+   * ask came to, for the words of a refusal.
    */
   private long fit(
       MemoryLease[] lease,
+      long[] asked,
       long alone,
       long more,
       long total,
@@ -934,6 +941,7 @@ public final class KitHttp implements AutoCloseable {
       Duration limit,
       boolean wait) {
     if (alone < 0) {
+      asked[0] = lease[0].bytes() + MemoryEstimate.bytes(more);
       try {
         lease[0].grow(MemoryEstimate.bytes(more));
         return -1;
@@ -947,6 +955,7 @@ public final class KitHttp implements AutoCloseable {
       return alone; // the chunks and the array still fit in what it holds
     }
     if (!wait) {
+      asked[0] = lease[0].bytes() + MemoryEstimate.bytes(more);
       lease[0].grow(MemoryEstimate.bytes(more)); // refused at once, as it is
       return -1;
     }
@@ -957,6 +966,7 @@ public final class KitHttp implements AutoCloseable {
     lease[0].close();
     lease[0] = null;
     long bytes = MemoryEstimate.bytes(cover);
+    asked[0] = bytes;
     lease[0] = simulating ? memory.reserve(bytes) : memory.reserve(bytes, limit);
     return cover;
   }
@@ -1205,6 +1215,12 @@ public final class KitHttp implements AutoCloseable {
     String name = new String[] {"KB", "MB", "GB"}[unit];
     return String.format(
         Locale.ROOT, "%.1f %s of the %.1f %s", part / scale, name, whole / scale, name);
+  }
+
+  /** A size in words, "812 bytes" or "12.3 MB", in the units of {@link #sizes}. */
+  static String size(long bytes) {
+    String both = sizes(bytes, bytes);
+    return both.substring(both.indexOf(" of the ") + " of the ".length());
   }
 
   static String megabytes(long bytes) {
