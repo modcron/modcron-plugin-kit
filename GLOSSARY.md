@@ -52,7 +52,8 @@ a poll works; it never gives up. _Avoid_: downtime, error (for this kind).
 
 **Refused sign-in** — The service answered 401 or refused the login, or the server says the service needs signing in.
 The alarm goes up at once. After 5 refused sign-ins the trigger stops polling, and its alarm stays: trying again can do
-harm, as an account can be locked after wrong logins. An outage in between does not start the count again; a poll that
+harm, as an account can be locked after wrong logins. On a server of Node API 0.25 or newer the trigger is hard failed
+instead. An outage in between does not start the count again; a poll that
 works does, and so does an answer that an operator must change something. _Avoid_: auth error, unauthorised.
 
 **Safe to repeat** — Sending it twice has the effect of sending it once: GET, HEAD, PUT, DELETE and OPTIONS.

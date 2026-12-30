@@ -14,6 +14,9 @@ import com.modcron.node.TriggerDisabled;
 import com.modcron.node.TriggerHost;
 import com.modcron.node.TriggerNode;
 import com.modcron.node.Triggerable;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -48,7 +51,8 @@ import tools.jackson.databind.node.ObjectNode;
  *       trying, for ever; where <i>an operator must change something</i> (403, 404, a request the
  *       service refuses) it does the same, more slowly, with an alarm that says so; only a
  *       <i>refused sign-in</i> (401, or the server's "needs signing in") makes it give up: after
- *       {@value #GIVE_UP_AFTER} times it stops polling, and the alarm stays. A <i>busy</i>
+ *       {@value #GIVE_UP_AFTER} times it stops polling, and the alarm stays; on a server of Node
+ *       API 0.25 or newer it is hard failed instead, at once. A <i>busy</i>
  *       server (no working memory, the flow backed up, the context full) raises the alarm and tries
  *       again next time, counting nothing. A service <i>not set up yet</i> (the poll throws {@link
  *       NotSetUp}) puts the node's own words in its status (no alarm), waits (at most {@link
@@ -203,6 +207,12 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   private Instant notBefore;
   private int operatorTries;
   private int signInsRefused;
+
+  /**
+   * {@code TriggerHost.hardFail(String)} where the server's Node API has it, else null. Looked up
+   * by presence, because the kit is built for an older Node API, which lacks it.
+   */
+  private static final MethodHandle HARD_FAIL = hardFailIn(TriggerHost.class);
 
   /** Given up after refused sign-ins: no tick polls, until a poll by hand works. */
   private boolean gaveUp;
@@ -1005,8 +1015,8 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
                   + " before the trigger stops polling)");
       return;
     }
-    // Not host.fail: Modcron starts a failed trigger again by itself, several times, which would
-    // sign in again each time and end the alarm.
+    // Never host.fail, on any server: Modcron starts a failed trigger again by itself, several
+    // times, which would sign in again each time and end the alarm.
     gaveUp = true;
     // The cause last: Modcron cuts a long alarm at its end, and what to do must stay readable.
     String text =
@@ -1017,8 +1027,34 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
             + " times. Sign the service in again, then reset the node. More tries could lock"
             + " the account."
             + why;
-    host.alarm(text);
     host.log().error(text, null);
+    MethodHandle hardFail = hardFail();
+    if (hardFail == null) {
+      host.alarm(text);
+      return;
+    }
+    try {
+      hardFail.invoke(host, text); // the server raises its own alarm with these words
+    } catch (RuntimeException | Error t) {
+      throw t;
+    } catch (Throwable t) {
+      throw new IllegalStateException(t);
+    }
+  }
+
+  /** The server's stop for good, or null. Overridden only by the kit's tests. */
+  MethodHandle hardFail() {
+    return HARD_FAIL;
+  }
+
+  /** The public method {@code void hardFail(String)} of a type, or null if it has none. */
+  static MethodHandle hardFailIn(Class<?> type) {
+    try {
+      return MethodHandles.publicLookup()
+          .findVirtual(type, "hardFail", MethodType.methodType(void.class, String.class));
+    } catch (NoSuchMethodException | IllegalAccessException e) {
+      return null;
+    }
   }
 
   private void operatorMustChange(TriggerHost<C> host, Duration every, Instant began, Throwable e) {
