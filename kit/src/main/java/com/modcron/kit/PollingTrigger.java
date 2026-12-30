@@ -1279,9 +1279,13 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
       Duration wait = ReleasedSpan.waitAfter(signInsRefused, elapsed, every);
       nextTry = wait.compareTo(every) > 0 ? began.plus(wait) : null;
       refusedAlarm =
-          advice == null
-              ? refused + ": the service may need signing in again" + why
-              : refused + ". " + advice + why;
+          refused
+              + (advice != null
+                  ? ". " + advice
+                  : signingInWith == null || name == null
+                  ? ": the service may need signing in again"
+                  : ": check the " + name + " in Settings › Services") // it may pass by itself
+              + why;
       host.alarm(refusedAlarm);
       host.log()
           .warn(
@@ -1375,9 +1379,9 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     host.alarm(
         "Polling "
             + service
-            + " needs a change by an operator ("
+            + " needs a change by an operator. Still trying; it goes on by itself after that. ("
             + Why.inBrackets(e)
-            + "). Still trying; it goes on by itself once that is put right.");
+            + ")"); // the cause last: Modcron cuts an alarm at 200 characters
     Duration wait = backoff(operatorTries, MAX_STUCK_WAIT);
     JsonNode u = unsaved;
     host.log()

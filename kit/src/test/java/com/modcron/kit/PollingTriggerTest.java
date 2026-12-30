@@ -536,7 +536,8 @@ class PollingTriggerTest {
       feed.trouble = a -> Reply.of(404, "no such feed");
       tick(h);
       assertThat(h.alarm().text())
-          .startsWith("Polling Feed needs a change by an operator (")
+          .startsWith("Polling Feed needs a change by an operator. Still trying; it goes on by itself"
+                  + " after that. (")
           .contains("no such feed");
       for (int i = 0; i < 30; i++) {
         tick(h);

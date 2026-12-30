@@ -494,7 +494,7 @@ class SameCredentialsTest {
       ticks(h, 16);
       assertThat(h.alarm().text())
           .as("the third refusal")
-          .startsWith("Feed refused the sign-in: the service may need signing in again (");
+          .startsWith("Feed refused the sign-in: check the password or key in Settings › Services (");
       ticks(h, 24);
       assertThat(h.alarm().text()).startsWith("Feed refused the sign-in 5 times.");
     }
