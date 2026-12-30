@@ -459,6 +459,40 @@ class KitHttpTest {
     assertThat(BaseAddress.staysUnder("/../x")).isFalse();
   }
 
+  /**
+   * The JDK's exception for a call that failed on the way may name the address, and with it a secret
+   * in its path: it is not kept as the cause, where a stack in a log would show it.
+   */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"dropped", "unreachable"})
+  void aCallThatFailsOnTheWayKeepsNoCause(String how) {
+    String token = "123456:AAH-secret-token";
+    String base = service.base();
+    if (how.equals("dropped")) {
+      service.then(Reply.dropped());
+    } else {
+      service.close();
+    }
+    try (KitHttp http =
+        KitHttp.builder(HttpClient.newBuilder(), base + "/bot" + token)
+            .service("Example")
+            .secret(token)
+            .waits(waits::add)
+            .build()) {
+      assertThatThrownBy(() -> http.send(KitRequest.post("/send")))
+          .isInstanceOfSatisfying(
+              CallFailed.class,
+              e ->
+                  assertThat(e.kind())
+                      .isEqualTo(
+                          how.equals("dropped")
+                              ? CallFailed.Kind.NO_ANSWER
+                              : CallFailed.Kind.UNREACHABLE))
+          .hasNoCause()
+          .hasMessageNotContaining(token);
+    }
+  }
+
   @Test
   void secretsAreBlankedInErrorsAnswersAndLogLines() {
     String token = "123456:AAH-secret-token";
