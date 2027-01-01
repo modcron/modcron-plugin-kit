@@ -35,7 +35,7 @@ public final class BigDownloadAtTheCap {
       try (KitHttp http = KitHttp.of(host, host.config().base()).service("Files").build();
           KitAnswer a = http.send(KitRequest.get("/big.bin").asAttachment())) {
         // The file is held as an attachment of the answer; what goes on is its size (the engine
-        // would not carry a message of this size on the smallest server).
+        // would not carry a message of this size on a small server).
         long size = a.attachment("big.bin").size();
         return Outputs.to(
             "out",

@@ -17,7 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A test to copy: a node that reads a web service's answer, on the harness at the smallest server
+ * A test to copy: a node that reads a web service's answer, on the harness at a small server
  * Modcron is made for. A plain {@code NodeHarness} counts no working memory, so a node that reads
  * too much is never refused there; {@code smallestServer()} gives it the shares of a 128 MB server
  * (16 MiB of working memory, about 34 MiB of inboxes, 4 MiB of context), so the test meets the

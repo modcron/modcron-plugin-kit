@@ -6,7 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import org.junit.jupiter.api.Test;
 
 /**
- * The download limit test: on the smallest server (a 128 MB heap, 16 MiB of working memory), a 20
+ * The download limit test: on a small server (a 128 MB heap, 16 MiB of working memory), a 20
  * MiB download whose answer says its length arrives whole while another node holds a little
  * working memory: it waits to be given its memory alone, rather than being refused at once.
  */

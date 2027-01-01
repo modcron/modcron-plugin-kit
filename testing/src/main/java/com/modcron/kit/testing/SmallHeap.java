@@ -9,8 +9,8 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Runs a limit test in a JVM of its own with a small heap, as the smallest server Modcron is made
- * for, with the Java options the Modcron image gives a server of that heap: {@code -Xmx128m
+ * Runs a limit test in a JVM of its own with a small heap, with the Java options the
+ * Modcron image gives a server of that heap: {@code -Xmx128m
  * -XX:+UseSerialGC -XX:TrimNativeHeapInterval=5000 -XX:+ExitOnOutOfMemoryError}. The image runs the
  * Serial collector below a 256 MB heap, so a test of a limit must run on it too; running out of
  * memory ends that JVM at once (exit code 3) instead of leaving a test half broken. The class given
@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit;
  * }</pre>
  */
 public final class SmallHeap {
-  /** The heap of the smallest server Modcron is made for. */
+  /** The small heap a limit test runs in. */
   public static final String HEAP = "-Xmx128m";
 
   /**

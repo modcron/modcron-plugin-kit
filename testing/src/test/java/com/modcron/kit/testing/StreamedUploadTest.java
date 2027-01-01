@@ -6,7 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import org.junit.jupiter.api.Test;
 
 /**
- * The upload limit test: on the smallest server (a 128 MB heap), a 40 MB attachment is uploaded as a
+ * The upload limit test: on a small server (a 128 MB heap), a 40 MB attachment is uploaded as a
  * multipart form while less than 40 MB of the heap is free. Streamed, it goes through whole; the
  * control, which copies the file into an array first, runs out of memory, so the test can tell.
  */

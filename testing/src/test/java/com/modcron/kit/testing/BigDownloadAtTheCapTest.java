@@ -6,7 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import org.junit.jupiter.api.Test;
 
 /**
- * The download limit test at the cap: on the smallest server (a 128 MB heap), one download of 50
+ * The download limit test at the cap: on a small server (a 128 MB heap), one download of 50
  * MB, whose answer says its length, arrives whole as an attachment. Reading it must hold the file
  * once, not twice (the chunks and the array they are joined into).
  */
