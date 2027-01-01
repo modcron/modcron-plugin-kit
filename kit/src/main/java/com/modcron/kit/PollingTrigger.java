@@ -310,7 +310,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
   /** Items sent from a place that is not saved yet. */
   private record Remembered(JsonNode place, Set<String> keys) {}
 
-  // ---------------------------------------------------------------- what a plugin writes
+  // what a plugin writes
 
   /** How often to poll. */
   protected abstract Duration interval(C config);
@@ -463,7 +463,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     return 0.8 + (MOST_JITTER - 0.8) * ThreadLocalRandom.current().nextDouble();
   }
 
-  // ---------------------------------------------------------------- one look
+  // one look
 
   /** One look at the service, as {@link #poll} gets it. */
   public static final class Poll<C extends Record> {
@@ -564,7 +564,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     }
   }
 
-  // ---------------------------------------------------------------- the engine's calls
+  // the engine's calls
 
   /**
    * Polls at once, on a thread of its own, then on each tick of the engine's schedule, which
@@ -760,7 +760,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     }
   }
 
-  // ---------------------------------------------------------------- a round
+  // a round
 
   private void round(TriggerHost<C> host, Duration every) {
     boolean longPoll = longPolls(host.config());
@@ -1113,7 +1113,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     }
   }
 
-  // ---------------------------------------------------------------- outcomes
+  // outcomes
 
   private void succeeded(TriggerHost<C> host) {
     if (outageSince != null) {
@@ -1461,7 +1461,7 @@ public abstract class PollingTrigger<C extends Record> implements TriggerNode<C>
     notBefore = wait.compareTo(every) > 0 ? began.plus(wait).minus(every.dividedBy(2)) : null;
   }
 
-  // ---------------------------------------------------------------- remembered items
+  // remembered items
 
   private void loadRemembered(TriggerHost<C> host) {
     JsonNode saved = host.context(Context.Level.NODE).get(SENT_KEY);
